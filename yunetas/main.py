@@ -555,6 +555,11 @@ def sync_configs(
     project: Optional[List[str]] = typer.Option(
         None, "--project", "-p", help="Restrict to these registered projects (default: all)."
     ),
+    batches_dir: Optional[List[str]] = typer.Option(
+        None, "--batches-dir",
+        help="Take the configs from this directory of batches/<host>/ instead of the "
+             "registered projects (repeatable; no project needed)."
+    ),
     url: Optional[str] = typer.Option(
         None, "--url", "-u", help="ycommand url (default: ws://127.0.0.1:1991), used for realm auto-match and forwarded to the sync."
     ),
@@ -567,7 +572,9 @@ def sync_configs(
 ):
     """
     Sync yuno configs of each registered project (yunos/batches/<host>/) against
-    an agent (the local one by default).
+    an agent (the local one by default). '--batches-dir <dir>' takes them from
+    any directory of batches/<host>/ instead (an operations repository, which
+    is no project): the directory itself, or its batches/ or yunos/batches/.
 
     Without --host, each project's batches/<host>/ directories are matched
     against the realm_ids the agent manages ('*list-realms'): every dir whose
@@ -581,10 +588,7 @@ def sync_configs(
     a changed config of the SAME version; a new version (BUMP) is applied by
     'upgrade-yunos'.
     """
-    _, selected_projects = resolve_selection(project, False)
-    if not selected_projects:
-        print("[yellow]No projects registered. Use 'yunetas register-project <path>'.[/yellow]")
-        raise typer.Exit(code=1)
+    sources = config_sources(project, batches_dir)
 
     with resolve_node_connection(node, url, tunnel) as conn:
         set_agent_flags(conn)
@@ -596,10 +600,10 @@ def sync_configs(
 
         # The realm auto-match queries the SAME agent we are about to push to,
         # so it must go through the tunnel too, not to the local default.
-        exit_code, synced = push_configs(selected_projects, host, conn.url, forwarded)
+        exit_code, synced = push_configs(sources, host, conn.url, forwarded)
 
     if synced == 0:
-        print("[yellow]Nothing synced: no registered project has a matching batches/<host>/ directory.[/yellow]")
+        print("[yellow]Nothing synced: no batches/<host>/ directory matches.[/yellow]")
         raise typer.Exit(code=1)
     raise typer.Exit(code=exit_code)
 
@@ -615,6 +619,11 @@ def sync(
     ),
     project: Optional[List[str]] = typer.Option(
         None, "--project", "-p", help="Restrict to these registered projects (default: all)."
+    ),
+    batches_dir: Optional[List[str]] = typer.Option(
+        None, "--batches-dir",
+        help="Take the configs from this directory of batches/<host>/ instead of the "
+             "registered projects (repeatable; no project needed)."
     ),
     url: Optional[str] = typer.Option(
         None, "--url", "-u", help="ycommand url (default: ws://127.0.0.1:1991)."
@@ -634,15 +643,13 @@ def sync(
     verify-by-default (new fail-closed binary, old no-CA config). 'sync'
     couples the two steps so neither is forgotten.
 
-    Runs 'sync-binaries' then 'sync-configs'. Shared extra args (e.g. -n
+    Runs 'sync-binaries' then 'sync-configs' (configs from the registered
+    projects, or from '--batches-dir <dir>'). Shared extra args (e.g. -n
     dry-run, -a all, OAuth2 options) are forwarded to BOTH tools; use the
     individual commands for tool-specific flags (--no-restart, -r, --yunos-dir).
     After 'sync', run 'upgrade-yunos' to promote the new releases.
     """
-    _, selected_projects = resolve_selection(project, False)
-    if not selected_projects:
-        print("[yellow]No projects registered. Use 'yunetas register-project <path>'.[/yellow]")
-        raise typer.Exit(code=1)
+    sources = config_sources(project, batches_dir)
 
     # One connection for BOTH pushes: with a tunnelled node this also means a
     # single SSH session, and — more importantly — binaries and configs cannot
@@ -666,7 +673,7 @@ def sync(
 
         # 2) Then configs.
         print("[cyan]== sync configs ==[/cyan]")
-        exit_code, synced = push_configs(selected_projects, host, conn.url, forwarded)
+        exit_code, synced = push_configs(sources, host, conn.url, forwarded)
 
     if synced == 0:
         print("[yellow]Binaries synced, but no matching batches/<host>/ directory to sync configs from.[/yellow]")
@@ -2032,11 +2039,58 @@ def run_agent_tool(script_name, args, cwd=None):
     return result.returncode
 
 
-def push_configs(selected_projects, host, url, forwarded):
+def resolve_batches_dir(path):
     """
-    Realm-match each selected project's batches/<host>/ directories and run
-    sync_configs.py on every match. Shared by the 'sync-configs' and 'sync'
-    commands. Returns (exit_code, synced_count).
+    The batches directory (the one holding the <host>/ dirs) that a
+    --batches-dir names: the directory itself, or its batches/ or
+    yunos/batches/, so the root of an operations repository or of a project
+    works as well as the batches dir. None when the path is no directory.
+    """
+    path = os.path.abspath(os.path.expanduser(path))
+    if not os.path.isdir(path):
+        return None
+    for sub in ("batches", os.path.join("yunos", "batches")):
+        candidate = os.path.join(path, sub)
+        if os.path.isdir(candidate):
+            return candidate
+    return path
+
+
+def config_sources(project, batches_dirs):
+    """
+    Where the configs come from, as (name, batches_dir) pairs: the
+    --batches-dir directories when given (no project needed: an operations
+    repository holding batches/<host>/ is not a project), otherwise the
+    yunos/batches/ of each selected registered project. Exits 1 when there is
+    nothing to sync from, saying why.
+    """
+    if batches_dirs:
+        sources = []
+        for d in batches_dirs:
+            resolved = resolve_batches_dir(d)
+            if resolved is None:
+                print(f"[red]Error: --batches-dir '{d}' is not a directory.[/red]")
+                raise typer.Exit(code=1)
+            sources.append((resolved, resolved))
+        return sources
+
+    _, selected_projects = resolve_selection(project, False)
+    if not selected_projects:
+        print("[yellow]No projects registered: nothing to take configs from. Use "
+              "'yunetas register-project <path>', or '--batches-dir <dir>' for a "
+              "directory of batches/<host>/ (an operations repository).[/yellow]")
+        raise typer.Exit(code=1)
+    return [
+        (proj["name"], os.path.join(project_yunos_dir(proj), "batches"))
+        for proj in selected_projects
+    ]
+
+
+def push_configs(sources, host, url, forwarded):
+    """
+    Realm-match the batches/<host>/ directories of each source (name,
+    batches_dir) and run sync_configs.py on every match. Shared by the
+    'sync-configs' and 'sync' commands. Returns (exit_code, synced_count).
 
     Without `host`, batches dirs are matched against the realm_ids the local
     agent manages ('*list-realms'); with `host`, only that dir is targeted; if
@@ -2054,10 +2108,9 @@ def push_configs(selected_projects, host, url, forwarded):
 
     exit_code = 0
     synced = 0
-    for proj in selected_projects:
-        batches_dir = os.path.join(project_yunos_dir(proj), "batches")
+    for name, batches_dir in sources:
         if not os.path.isdir(batches_dir):
-            print(f"[yellow]Skipping {proj['name']}: no '{batches_dir}'.[/yellow]")
+            print(f"[yellow]Skipping {name}: no '{batches_dir}'.[/yellow]")
             continue
 
         hosts = sorted(
@@ -2067,13 +2120,13 @@ def push_configs(selected_projects, host, url, forwarded):
 
         if host:
             if host not in hosts:
-                print(f"[yellow]Skipping {proj['name']}: no batches for host '{host}' (available: {', '.join(hosts) or 'none'}).[/yellow]")
+                print(f"[yellow]Skipping {name}: no batches for host '{host}' (available: {', '.join(hosts) or 'none'}).[/yellow]")
                 continue
             chosen_hosts = [host]
         elif realm_ids is not None:
             chosen_hosts = [h for h in hosts if h in realm_ids]
             if not chosen_hosts:
-                print(f"[yellow]Skipping {proj['name']}: no batches/<host>/ matches a local realm_id "
+                print(f"[yellow]Skipping {name}: no batches/<host>/ matches a local realm_id "
                       f"(batches: {', '.join(hosts) or 'none'}; realms: {', '.join(sorted(realm_ids)) or 'none'}).[/yellow]")
                 continue
         else:
@@ -2081,12 +2134,12 @@ def push_configs(selected_projects, host, url, forwarded):
             candidates = {socket.gethostname(), socket.getfqdn()}
             chosen_hosts = [h for h in hosts if h in candidates]
             if len(chosen_hosts) != 1:
-                print(f"[red]Error: cannot guess the target host for '{proj['name']}'. Pass --host. Available: {', '.join(hosts) or 'none'}[/red]")
+                print(f"[red]Error: cannot guess the target host for '{name}'. Pass --host. Available: {', '.join(hosts) or 'none'}[/red]")
                 raise typer.Exit(code=1)
 
         for chosen in chosen_hosts:
             config_dir = os.path.join(batches_dir, chosen)
-            print(f"[cyan]Syncing configs: {proj['name']} -> {chosen} ({config_dir})[/cyan]")
+            print(f"[cyan]Syncing configs: {name} -> {chosen} ({config_dir})[/cyan]")
             ret = run_agent_tool("sync_configs.py", forwarded + [config_dir])
             synced += 1
             if ret != 0:

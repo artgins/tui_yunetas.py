@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 1.0.7 -- 18-Nov-2026
+- **`sync-configs` and `sync` take `--batches-dir <dir>`: configs with no
+  registered project.** They only looked in the `yunos/batches/` of the
+  registered projects, and with none they stopped (*"No projects
+  registered"*), while `sync-binaries` needs no project (it pushes the SDK's
+  `outputs/yunos`). An operations repository that keeps `batches/<host>/` at
+  its root is no project, so its configs could not be pushed with the CLI.
+  `--batches-dir` (repeatable) names such a directory: the directory itself,
+  or its `batches/` or `yunos/batches/`, so the root of the repository works.
+  Its `<host>/` dirs are matched against the agent's realms as a project's
+  are, and `--host` still picks one. Without it, the message of a machine
+  with no project now names the option.
+
+  ```bash
+  yunetas sync-configs --batches-dir /path/to/ops-repo -n
+  yunetas sync-configs --batches-dir /path/to/ops-repo --node prod
+  ```
+
 ## 1.0.6 -- 30-Oct-2026
 - **The tests use generic yuno names.** No code change.
 
