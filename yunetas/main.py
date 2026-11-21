@@ -558,7 +558,7 @@ def sync_configs(
     batches_dir: Optional[List[str]] = typer.Option(
         None, "--batches-dir",
         help="Take the configs from this directory of batches/<host>/ instead of the "
-             "registered projects (repeatable; no project needed)."
+             "registered projects (repeatable; no project needed; not with --project)."
     ),
     url: Optional[str] = typer.Option(
         None, "--url", "-u", help="ycommand url (default: ws://127.0.0.1:1991), used for realm auto-match and forwarded to the sync."
@@ -623,7 +623,7 @@ def sync(
     batches_dir: Optional[List[str]] = typer.Option(
         None, "--batches-dir",
         help="Take the configs from this directory of batches/<host>/ instead of the "
-             "registered projects (repeatable; no project needed)."
+             "registered projects (repeatable; no project needed; not with --project)."
     ),
     url: Optional[str] = typer.Option(
         None, "--url", "-u", help="ycommand url (default: ws://127.0.0.1:1991)."
@@ -2061,9 +2061,27 @@ def config_sources(project, batches_dirs):
     Where the configs come from, as (name, batches_dir) pairs: the
     --batches-dir directories when given (no project needed: an operations
     repository holding batches/<host>/ is not a project), otherwise the
-    yunos/batches/ of each selected registered project. Exits 1 when there is
-    nothing to sync from, saying why.
+    yunos/batches/ of each selected registered project. --batches-dir takes
+    the configs INSTEAD of the projects, so --project with it is refused. A
+    directory reached twice (named twice, or by a symlink) is synced once.
+    Exits 1 when there is nothing to sync from, saying why.
     """
+    if batches_dirs and project:
+        print("[red]Error: --batches-dir and --project cannot go together: "
+              "--batches-dir takes the configs instead of the registered "
+              "projects. Give one or the other.[/red]")
+        raise typer.Exit(code=1)
+
+    seen = set()
+
+    def first_time(batches_dir, said_as):
+        real = os.path.realpath(batches_dir)
+        if real in seen:
+            print(f"[yellow]'{said_as}' is '{batches_dir}' again: synced once.[/yellow]")
+            return False
+        seen.add(real)
+        return True
+
     if batches_dirs:
         sources = []
         for d in batches_dirs:
@@ -2071,7 +2089,8 @@ def config_sources(project, batches_dirs):
             if resolved is None:
                 print(f"[red]Error: --batches-dir '{d}' is not a directory.[/red]")
                 raise typer.Exit(code=1)
-            sources.append((resolved, resolved))
+            if first_time(resolved, d):
+                sources.append((resolved, resolved))
         return sources
 
     _, selected_projects = resolve_selection(project, False)
@@ -2080,10 +2099,12 @@ def config_sources(project, batches_dirs):
               "'yunetas register-project <path>', or '--batches-dir <dir>' for a "
               "directory of batches/<host>/ (an operations repository).[/yellow]")
         raise typer.Exit(code=1)
-    return [
-        (proj["name"], os.path.join(project_yunos_dir(proj), "batches"))
-        for proj in selected_projects
-    ]
+    sources = []
+    for proj in selected_projects:
+        batches_dir = os.path.join(project_yunos_dir(proj), "batches")
+        if first_time(batches_dir, proj["name"]):
+            sources.append((proj["name"], batches_dir))
+    return sources
 
 
 def push_configs(sources, host, url, forwarded):

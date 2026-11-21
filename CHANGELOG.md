@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 1.0.8 -- 21-Nov-2026
+- **`sync-configs` and `sync` refuse `--batches-dir` together with
+  `--project`.** `--batches-dir` takes the configs instead of the registered
+  projects. Up to 1.0.7 the CLI used the `--batches-dir` and ignored the
+  `--project`, with no message. Now it says that the two options cannot go
+  together, and exits 1.
+- **A directory of configs reached two times is synced one time.** Up to 1.0.7
+  a `--batches-dir` given two times (or the same directory given as the root
+  of a repository and as its `batches/`, or reached by a symlink) was synced
+  two times. The same holds for a project named two times with `-p`. The CLI
+  says which name it skipped.
+
+  ```bash
+  yunetas sync-configs --batches-dir ~/ops --batches-dir ~/ops/batches -n   # synced one time
+  yunetas sync-configs --batches-dir ~/ops -p myproject                     # refused
+  ```
+
 ## 1.0.7 -- 18-Nov-2026
 - **`sync-configs` and `sync` take `--batches-dir <dir>`: configs with no
   registered project.** They only looked in the `yunos/batches/` of the
