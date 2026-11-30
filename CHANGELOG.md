@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## 1.0.9 -- 30-Nov-2026
+- **New command `yunetas package`: the package of this machine.** It makes
+  the `.deb` or the `.rpm` of the machine on which it runs, from the tag of
+  `YUNETA_VERSION`. It runs only on a machine that builds the SDK from source.
+  Before it builds anything, it makes sure that:
+    - `HEAD` is the tag.
+    - The tree is clean (`git status --porcelain`).
+    - `.config` is the release configuration (`alldefconfig`).
+    - The external libraries are those of `configure-libs.sh`.
+    - The disk has room for the staging tree and the package.
+
+  Then it builds the SDK from scratch (`init --sdk-only` and `build
+  --sdk-only`), and runs the builder of `packages/` for the arch. The
+  package goes to `packages/<deb|rpm>/dist/` with the `ID` and `VERSION_ID`
+  of `os-release` in its name, and its `<package>.sha256` beside it. A
+  second package of one version and release is never made, because two
+  such packages have different bytes. The staging tree is removed, and the newest `--keep` packages
+  of the target stay in `dist/` (2 by default).
+
+  ```bash
+  yunetas package -n      # the checks and the plan, nothing built
+  yunetas package -y      # -> packages/deb/dist/yuneta-agent-7.32.6-1-amd64-debian-12.deb
+  ```
+
 ## 1.0.8 -- 21-Nov-2026
 - **`sync-configs` and `sync` refuse `--batches-dir` together with
   `--project`.** `--batches-dir` takes the configs instead of the registered

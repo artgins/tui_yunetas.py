@@ -1,18 +1,24 @@
 import typer
 from rich import print
 from rich.console import Console
+from rich.markup import escape
 from .__version__ import __version__
 from .agent_tools.common import obtain_jwt
 from typing import Optional, List
 from pathlib import Path
+import fnmatch
+import glob
+import hashlib
 import json
 import os
 import pwd
 import re
+import shlex
 import socket
 import sys
 import subprocess
 import shutil
+import tempfile
 import textwrap
 import time
 import types
@@ -186,12 +192,31 @@ def ensure_ext_libs_installed():
     Skipped on runtime-only (.deb/.rpm sparse SDK) nodes, which ship prebuilt
     external libs and no `linux-ext-libs` source.
     """
+    detail = ext_libs_mismatch()
+    if detail is None:
+        return
+
+    ext_dir = os.path.join(YUNETAS_BASE, "kernel", "c", "linux-ext-libs")
+    print(
+        f"[red]Error: linux-ext-libs is out of date ({detail}).[/red]\n"
+        f"[yellow]Rebuild the external libraries before building:[/yellow]\n"
+        f"    cd {ext_dir} && ./extrae.sh && ./configure-libs.sh"
+    )
+    raise typer.Exit(code=1)
+
+
+def ext_libs_mismatch():
+    """
+    Why the installed external libraries are not those of configure-libs.sh,
+    or None when they are (or when there is nothing to compare: a runtime-only
+    node, an unreadable or unparsable configure-libs.sh).
+    """
     ext_dir = os.path.join(YUNETAS_BASE, "kernel", "c", "linux-ext-libs")
     configure = os.path.join(ext_dir, "configure-libs.sh")
     installed = os.path.join(ext_dir, "VERSION_INSTALLED.txt")
 
     if not os.path.isfile(configure):
-        return  # runtime-only node: no ext-libs source to check
+        return None  # runtime-only node: no ext-libs source to check
 
     required = None
     try:
@@ -202,9 +227,9 @@ def ensure_ext_libs_installed():
                     required = m.group(1).strip()
                     break
     except OSError:
-        return  # unreadable: don't block the build
+        return None  # unreadable: don't block the build
     if not required:
-        return  # couldn't parse the declared version: don't block
+        return None  # couldn't parse the declared version: don't block
 
     current = None
     if os.path.isfile(installed):
@@ -219,18 +244,11 @@ def ensure_ext_libs_installed():
             current = None
 
     if current == required:
-        return
+        return None
 
     if current is None:
-        detail = "the external libraries have not been built yet"
-    else:
-        detail = f"installed [red]{current}[/red] != required [green]{required}[/green]"
-    print(
-        f"[red]Error: linux-ext-libs is out of date ({detail}).[/red]\n"
-        f"[yellow]Rebuild the external libraries before building:[/yellow]\n"
-        f"    cd {ext_dir} && ./extrae.sh && ./configure-libs.sh"
-    )
-    raise typer.Exit(code=1)
+        return "the external libraries have not been built yet"
+    return f"installed [red]{current}[/red] != required [green]{required}[/green]"
 
 
 @app.command()
@@ -1425,6 +1443,608 @@ def test(
         )
 
 
+#
+#   yunetas package
+#
+#   The package (.deb or .rpm) of THIS machine's target, made from a build
+#   from scratch of the tag of YUNETA_VERSION, with a clean tree and the
+#   release configuration. A version-release does not name a build: between
+#   two tags YUNETA_VERSION and RELEASE stay the same while the code changes,
+#   and an incremental build can leave stale binaries in outputs/yunos. And
+#   the .config of the machine goes into the package (a development .config
+#   has CONFIG_DEBUG_TRACK_MEMORY on), so it must be the one that the release
+#   workflow builds with: `alldefconfig`, every symbol at its default.
+#
+#   The name of the package says its target, `<ID>-<VERSION_ID>` of
+#   os-release (the identity card of agent22 carries the same two values in
+#   `os`): yuneta-agent-7.32.6-1-amd64-debian-12.deb. The plain name
+#   (yuneta-agent-7.32.6-1-amd64.deb) is that of the packages of the release
+#   workflow, built in a container. A package made on a node and uploaded
+#   with that name replaces one of them, and install.sh looks for the
+#   name with the target of its machine first.
+#
+PACKAGE_PROJECT = "yuneta-agent"
+
+# For each family of os-release, the builder of packages/ for each `uname -m`,
+# and the arch in the name of its package.
+PACKAGE_BUILDERS = {
+    "debian": {
+        "x86_64": ("AMD64.sh", "amd64"),
+        "riscv64": ("RISCV64.sh", "riscv64"),
+        "armv7l": ("ARMhf.sh", "armhf"),
+        "armv6l": ("ARMhf.sh", "armhf"),
+    },
+    "rhel": {
+        "x86_64": ("x86_64.sh", "x86_64"),
+        "aarch64": ("aarch64.sh", "aarch64"),
+        "riscv64": ("riscv64.sh", "riscv64"),
+    },
+}
+PACKAGE_FAMILIES = [
+    ("debian", ("debian", "ubuntu")),
+    ("rhel", ("rhel", "fedora", "centos")),
+]
+# The format is also the directory of its builder: packages/deb, packages/rpm.
+PACKAGE_FORMAT = {"debian": "deb", "rhel": "rpm"}
+PACKAGE_TOOL = {"deb": "dpkg-deb", "rpm": "rpmbuild"}
+OS_RELEASE_FILES = ["/etc/os-release", "/usr/lib/os-release"]
+# What the builders copy into the package, for the estimate of the disk
+# that a package needs (its staging tree, then the package).
+PACKAGE_PAYLOAD_DIRS = ["outputs", "outputs_ext", "tools"]
+PACKAGE_PAYLOAD_SYSTEM_DIRS = ["/yuneta/bin", "/yuneta/agent"]
+
+
+def read_os_release():
+    """The KEY=value pairs of os-release, unquoted; {} when there is none."""
+    for path in OS_RELEASE_FILES:
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            continue
+        values = {}
+        for line in text.splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            try:
+                words = shlex.split(value)
+            except ValueError:
+                words = [value]
+            values[key.strip()] = " ".join(words)
+        return values
+    return {}
+
+
+def package_target(os_release=None, machine=None):
+    """
+    What `yunetas package` makes on this machine: a dict (family, format,
+    script, arch, machine, target), or a str that says why it makes nothing.
+    """
+    osr = read_os_release() if os_release is None else os_release
+    if machine is None:
+        machine = os.uname().machine
+    words = f" {osr.get('ID', '')} {osr.get('ID_LIKE', '')} "
+    family = None
+    for name, likes in PACKAGE_FAMILIES:
+        if any(f" {like} " in words for like in likes):
+            family = name
+            break
+    if family is None:
+        return (f"no package for this distribution (ID '{osr.get('ID', '')}'): packages/ "
+                f"makes a .deb for Debian and Ubuntu, a .rpm for RHEL, Rocky, Alma and Fedora")
+    builder = PACKAGE_BUILDERS[family].get(machine)
+    if builder is None:
+        return f"packages/{PACKAGE_FORMAT[family]} has no builder for the arch '{machine}'"
+    os_id = osr.get("ID", "")
+    version_id = osr.get("VERSION_ID", "")
+    if not re.match(r"^[a-z0-9][a-z0-9._-]*$", os_id) or \
+            not re.match(r"^[A-Za-z0-9][A-Za-z0-9._]*$", version_id):
+        return (f"os-release has no ID and VERSION_ID to name the target of the package "
+                f"(ID '{os_id}', VERSION_ID '{version_id}')")
+    script, arch = builder
+    return {
+        "family": family,
+        "format": PACKAGE_FORMAT[family],
+        "script": script,
+        "arch": arch,
+        "machine": machine,
+        "target": f"{os_id}-{version_id}",
+    }
+
+
+def package_patterns(t, version, release):
+    """
+    The names in dist/ of the packages of one version-release, as fnmatch
+    patterns: (the name the builder gives, the name with the target). An .rpm
+    has '~' for each '-' of the version, and rpmbuild can add a dist tag
+    (.el9) after the release.
+    """
+    p = PACKAGE_PROJECT
+    r = glob.escape(release)
+    arch = glob.escape(t["arch"])
+    target = glob.escape(t["target"])
+    if t["format"] == "deb":
+        v = glob.escape(version)
+        plain = [f"{p}-{v}-{r}-{arch}.deb"]
+        node = [f"{p}-{v}-{r}-{arch}-{target}.deb"]
+    else:
+        v = glob.escape(version.replace("-", "~"))
+        plain = [f"{p}-{v}-{r}.{arch}.rpm", f"{p}-{v}-{r}.*.{arch}.rpm"]
+        node = [f"{p}-{v}-{r}.{arch}-{target}.rpm", f"{p}-{v}-{r}.*.{arch}-{target}.rpm"]
+    return plain, node
+
+
+def node_package_pattern(t):
+    """The fnmatch pattern of every package of this target that `yunetas package` made."""
+    p = PACKAGE_PROJECT
+    arch = glob.escape(t["arch"])
+    target = glob.escape(t["target"])
+    if t["format"] == "deb":
+        return f"{p}-*-{arch}-{target}.deb"
+    return f"{p}-*.{arch}-{target}.rpm"
+
+
+def node_package_name(plain_name, t):
+    """The name the builder gave, with the target before the extension."""
+    base, ext = plain_name.rsplit(".", 1)
+    return f"{base}-{t['target']}.{ext}"
+
+
+def files_matching(directory, patterns):
+    """The names of the files of directory that match one of patterns, sorted."""
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return []
+    found = []
+    for name in sorted(names):
+        if not os.path.isfile(os.path.join(directory, name)):
+            continue
+        if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns):
+            found.append(name)
+    return found
+
+
+def read_version_release():
+    """
+    (YUNETA_VERSION, RELEASE), read the way the builders of packages/ read
+    them, or a str that says why they cannot be read.
+    """
+    version_path = os.path.join(YUNETAS_BASE, "YUNETA_VERSION")
+    release_path = os.path.join(YUNETAS_BASE, "RELEASE")
+    try:
+        with open(version_path, encoding="utf-8") as f:
+            version_text = f.read()
+        with open(release_path, encoding="utf-8") as f:
+            release_text = f.read()
+    except OSError as e:
+        return f"cannot read {e.filename}: {e.strerror}"
+    version = None
+    for line in version_text.splitlines():
+        m = re.match(r"^\s*YUNETA_VERSION\s*=\s*(.*)$", line)
+        if m:
+            version = m.group(1).split("#", 1)[0].strip().strip("\"'").strip()
+            break
+    lines = release_text.splitlines()
+    release = lines[0].split("#", 1)[0].strip() if lines else ""
+    if not version:
+        return f"no YUNETA_VERSION=<version> line in {version_path}"
+    if not re.match(r"^[A-Za-z0-9._~+-]+$", version):
+        return f"YUNETA_VERSION '{version}' cannot be part of the name of a package"
+    if not re.match(r"^[0-9]+$", release):
+        return f"RELEASE '{release}' in {release_path} is not a number"
+    return version, release
+
+
+def git_lines(*args):
+    """(lines of the output, None) of `git -C YUNETAS_BASE <args>`, or (None, its error)."""
+    try:
+        r = subprocess.run(
+            ["git", "-C", YUNETAS_BASE] + list(args), capture_output=True, text=True
+        )
+    except OSError as e:
+        return None, f"cannot run git: {e.strerror}"
+    if r.returncode != 0:
+        return None, r.stderr.strip() or f"git {' '.join(args)} exited {r.returncode}"
+    return r.stdout.splitlines(), None
+
+
+def release_config_text():
+    """
+    The .config of the release workflow: what `alldefconfig` writes (every
+    symbol at its default), or None (said).
+    """
+    tool = shutil.which("alldefconfig")
+    if not tool:
+        print("[red]alldefconfig not found: it comes with kconfiglib (pipx install kconfiglib).[/red]")
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "release.config")
+        env = dict(os.environ)
+        env["KCONFIG_CONFIG"] = path
+        try:
+            r = subprocess.run([tool], cwd=YUNETAS_BASE, env=env, capture_output=True, text=True)
+        except OSError as e:
+            print(f"[red]Cannot run {tool}: {e.strerror}[/red]")
+            return None
+        if r.returncode != 0 or not os.path.isfile(path):
+            print(f"[red]alldefconfig failed in {YUNETAS_BASE}: "
+                  f"{escape((r.stderr or r.stdout).strip())}[/red]")
+            return None
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+
+def parse_kconfig(text):
+    """The symbols of a .config: {"CONFIG_X": value}, "n" for "is not set"."""
+    values = {}
+    for line in text.splitlines():
+        line = line.strip()
+        m = re.match(r"^# (CONFIG_[A-Za-z0-9_]+) is not set$", line)
+        if m:
+            values[m.group(1)] = "n"
+            continue
+        m = re.match(r"^(CONFIG_[A-Za-z0-9_]+)=(.*)$", line)
+        if m:
+            values[m.group(1)] = m.group(2)
+    return values
+
+
+def config_differences(config_text, release_text):
+    """
+    Where a .config is not the release one: [(symbol, value here, value in
+    the release)]. A symbol that a file does not name is "n".
+    """
+    mine = parse_kconfig(config_text)
+    release = parse_kconfig(release_text)
+    diffs = []
+    for name in sorted(set(mine) | set(release)):
+        here = mine.get(name, "n")
+        there = release.get(name, "n")
+        if here != there:
+            diffs.append((name, here, there))
+    return diffs
+
+
+def tree_bytes(path):
+    """
+    Bytes of the files under path, without the logs/ and *_temp dirs (the
+    builders leave them out of the package).
+    """
+    if os.path.isfile(path):
+        return os.path.getsize(path)
+    total = 0
+    for root, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if d != "logs" and not d.endswith("_temp")]
+        for name in files:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except OSError:
+                continue
+    return total
+
+
+def free_bytes(path):
+    """Bytes free for this user in the filesystem of path."""
+    st = os.statvfs(path)
+    return st.f_bavail * st.f_frsize
+
+
+def human_bytes(n):
+    return f"{n / 1e9:.1f} GB"
+
+
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def package_problems(t, version):
+    """Why the tree of YUNETAS_BASE cannot make a package now: a list of str, empty when it can."""
+    problems = []
+
+    tags, err = git_lines("tag", "--points-at", "HEAD")
+    if tags is None:
+        problems.append(f"git cannot read the tags of HEAD: {escape(err)}")
+    elif version not in tags:
+        has = f" (it is {', '.join(tags)})" if tags else ""
+        problems.append(
+            f"HEAD is not the tag {version} of YUNETA_VERSION{escape(has)}. Check out the tag: "
+            f"git checkout {version} && git submodule update --init --recursive"
+        )
+
+    status, err = git_lines("status", "--porcelain")
+    if status is None:
+        problems.append(f"git cannot read the state of the tree: {escape(err)}")
+    elif status:
+        shown = "\n".join(f"        {escape(line)}" for line in status[:10])
+        more = f"\n        ... and {len(status) - 10} more" if len(status) > 10 else ""
+        problems.append(f"the tree is not clean (git status --porcelain):\n{shown}{more}")
+
+    release_text = release_config_text()
+    if release_text is None:
+        problems.append("cannot make the release configuration (alldefconfig, see above)")
+    else:
+        config_path = os.path.join(YUNETAS_BASE, ".config")
+        try:
+            with open(config_path, encoding="utf-8") as f:
+                config_text = f.read()
+        except OSError as e:
+            config_text = None
+            problems.append(f"cannot read {config_path}: {e.strerror}")
+        if config_text is not None:
+            diffs = config_differences(config_text, release_text)
+            if diffs:
+                shown = "\n".join(
+                    f"        {name}: {escape(here)} here, {escape(there)} in the release"
+                    for name, here, there in diffs
+                )
+                problems.append(
+                    f".config is not the release configuration (alldefconfig):\n{shown}\n"
+                    f"      To use the release configuration, in {YUNETAS_BASE}: "
+                    f"cp .config .config.mine && alldefconfig"
+                )
+
+    detail = ext_libs_mismatch()
+    if detail is not None:
+        ext_dir = os.path.join(YUNETAS_BASE, "kernel", "c", "linux-ext-libs")
+        problems.append(
+            f"linux-ext-libs is out of date ({detail}): "
+            f"cd {ext_dir} && ./extrae.sh && ./configure-libs.sh"
+        )
+
+    tool = PACKAGE_TOOL[t["format"]]
+    if not shutil.which(tool):
+        problems.append(f"{tool} not found: the builder of packages/{t['format']} needs it")
+
+    pkg_dir = os.path.join(YUNETAS_BASE, "packages", t["format"])
+    payload = [os.path.join(YUNETAS_BASE, d) for d in PACKAGE_PAYLOAD_DIRS] + PACKAGE_PAYLOAD_SYSTEM_DIRS
+    need = 2 * sum(tree_bytes(p) for p in payload if os.path.exists(p))
+    free = free_bytes(pkg_dir)
+    if free < need:
+        problems.append(
+            f"{human_bytes(free)} free for {pkg_dir}, and a package needs about "
+            f"{human_bytes(need)} (its staging tree, then the package)"
+        )
+
+    return problems
+
+
+def build_sdk_from_scratch(jobs):
+    """
+    `yunetas init --sdk-only` then `yunetas build --sdk-only`: outputs/ and
+    every build dir of the SDK made again, then make install.
+    """
+    setup_yuneta_environment(True)
+    failed = process_directories(DIRECTORIES)
+    if failed:
+        print(f"[red]Error: cmake did not configure {len(failed)} director"
+              f"{'y' if len(failed) == 1 else 'ies'}; nothing was packaged:[/red]")
+        for dir_path in failed:
+            print(f"  [red]-[/red] {dir_path}")
+        raise typer.Exit(code=1)
+    process_build_command(DIRECTORIES, ["make", f"-j{jobs}", "install"])
+
+
+def run_package_builder(t):
+    """Run the builder of packages/ for this target; True when it ends well."""
+    pkg_dir = os.path.join(YUNETAS_BASE, "packages", t["format"])
+    env = dict(os.environ)
+    env["YUNETAS_BASE"] = YUNETAS_BASE
+    print(f"[blue]Running './{t['script']}' in {pkg_dir}[/blue]")
+    try:
+        r = subprocess.run([f"./{t['script']}"], cwd=pkg_dir, env=env)
+    except OSError as e:
+        print(f"[red]Cannot run {os.path.join(pkg_dir, t['script'])}: {e.strerror}[/red]")
+        return False
+    return r.returncode == 0
+
+
+def remove_package_staging(t):
+    """
+    The staging trees that the builders leave under packages/<format>/build/
+    for this arch: hundreds of MB each, and nothing reads them again. True
+    when every one is gone.
+    """
+    base = os.path.join(YUNETAS_BASE, "packages", t["format"], "build", t["format"], t["arch"])
+    if not os.path.isdir(base):
+        return True
+    ok = True
+    for name in sorted(os.listdir(base)):
+        if t["format"] == "deb" and \
+                not fnmatch.fnmatchcase(name, f"{PACKAGE_PROJECT}-*-{glob.escape(t['arch'])}*"):
+            continue
+        path = os.path.join(base, name)
+        size = tree_bytes(path)
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+        except OSError as e:
+            print(f"[red]Cannot remove the staging tree {path}: {e.strerror}[/red]")
+            ok = False
+            continue
+        print(f"[green]Removed the staging tree {path} ({human_bytes(size)})[/green]")
+    return ok
+
+
+def prune_node_packages(dist, t, keep):
+    """
+    Keep the `keep` newest packages of this target that `yunetas package`
+    made in dist/ (and their .sha256); remove the older ones. The packages
+    with the builder's own name are not touched. True when every removal
+    worked.
+    """
+    names = files_matching(dist, [node_package_pattern(t)])
+    names.sort(key=lambda n: os.path.getmtime(os.path.join(dist, n)), reverse=True)
+    ok = True
+    for name in names[keep:]:
+        for path in (os.path.join(dist, name), os.path.join(dist, name + ".sha256")):
+            if not os.path.exists(path):
+                continue
+            try:
+                os.remove(path)
+            except OSError as e:
+                print(f"[red]Cannot remove the old package {path}: {e.strerror}[/red]")
+                ok = False
+                continue
+            print(f"[green]Removed the old package {path}[/green]")
+    return ok
+
+
+@app.command()
+def package(
+    jobs: int = typer.Option(
+        default_jobs(), "--jobs", "-j", min=1,
+        help="Jobs of make (default: the cores this process may run on)."
+    ),
+    keep: int = typer.Option(
+        2, "--keep", min=1,
+        help="Packages of this target to keep in dist/, the new one included "
+             "(default 2: the new one and the one before it)."
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before the build."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", "-n", help="Check the tree and show the plan, build nothing."
+    ),
+):
+    """
+    Make the package (.deb or .rpm) of this machine's target. Only from the
+    tag of YUNETA_VERSION, with a clean tree, the release configuration
+    (alldefconfig) and the external libraries of configure-libs.sh. The SDK is
+    built from scratch (outputs/ is made again), then the builder of
+    packages/ for this arch makes the package. It goes to
+    packages/<deb|rpm>/dist/ with its target in its name
+    (yuneta-agent-<version>-<release>-<arch>-<ID>-<VERSION_ID>.deb) and its
+    <package>.sha256 beside it. When dist/ already has a package of this
+    version-release, nothing is made: two packages of one version-release
+    have different bytes.
+    """
+    if not sdk_has_sources() or \
+            not os.path.isdir(os.path.join(YUNETAS_BASE, "kernel")) or \
+            not os.path.exists(os.path.join(YUNETAS_BASE, ".git")):
+        print(f"[red]Error: {YUNETAS_BASE} holds no sources (kernel/ and .git): a package "
+              f"is made on a machine that builds the SDK from source.[/red]")
+        raise typer.Exit(code=1)
+
+    vr = read_version_release()
+    if isinstance(vr, str):
+        print(f"[red]Error: {escape(vr)}[/red]")
+        raise typer.Exit(code=1)
+    version, release = vr
+
+    t = package_target()
+    if isinstance(t, str):
+        print(f"[red]Error: {escape(t)}[/red]")
+        raise typer.Exit(code=1)
+
+    pkg_dir = os.path.join(YUNETAS_BASE, "packages", t["format"])
+    dist = os.path.join(pkg_dir, "dist")
+    plain_patterns, node_patterns = package_patterns(t, version, release)
+    what = f"{PACKAGE_PROJECT} {version}-{release} for {t['machine']}/{t['target']}"
+
+    made = files_matching(dist, node_patterns)
+    if made:
+        print(f"[green]{dist} already has the package of {what}: {made[0]}. Nothing to do: "
+              f"two packages of one version-release have different bytes.[/green]")
+        return
+    by_hand = files_matching(dist, plain_patterns)
+    if by_hand:
+        print(f"[red]Error: {dist} has {by_hand[0]}, a package of {version}-{release} that "
+              f"'yunetas package' did not make (it has the builder's own name), and the "
+              f"builder writes over it. Two packages of one version-release have "
+              f"different bytes: keep that one, or move it out of {dist} to make a new "
+              f"one.[/red]")
+        raise typer.Exit(code=1)
+
+    print(f"[cyan]Package[/cyan]  {what} ({t['format']})")
+    print(f"[cyan]Builder[/cyan]  {os.path.join(pkg_dir, t['script'])}")
+    print(f"[cyan]Into[/cyan]     {dist}")
+
+    problems = package_problems(t, version)
+    if problems:
+        print("[red]Not packaged:[/red]")
+        for problem in problems:
+            print(f"  [red]-[/red] {problem}")
+        raise typer.Exit(code=1)
+    print(f"[green]The tree is the tag {version}, clean, with the release configuration "
+          f"and the external libraries of configure-libs.sh.[/green]")
+
+    if dry_run:
+        print(f"  1. Build the SDK from scratch: init --sdk-only, then build --sdk-only -j{jobs} "
+              f"(outputs/ is made again)")
+        print(f"  2. {os.path.join(pkg_dir, t['script'])}")
+        print(f"  3. Name the package with its target ({t['target']}), write its .sha256, "
+              f"remove the staging tree, keep {keep} package(s) of this target in dist/")
+        print("[yellow]package dry-run: nothing was built.[/yellow]")
+        return
+
+    if not yes:
+        if not typer.confirm(
+            "Build the SDK from scratch (outputs/ is made again) and make the package?",
+            default=False
+        ):
+            print("[yellow]Aborted: nothing was built.[/yellow]")
+            raise typer.Exit(code=1)
+
+    build_sdk_from_scratch(jobs)
+
+    if not run_package_builder(t):
+        print(f"[red]Error: the builder failed (its error is above). Its staging tree "
+              f"stays under {os.path.join(pkg_dir, 'build')} for a look.[/red]")
+        raise typer.Exit(code=1)
+
+    # dist/ had no package of this version-release before the build.
+    built = files_matching(dist, plain_patterns)
+    if len(built) != 1:
+        print(f"[red]Error: the builder ended well, but {dist} has "
+              f"{len(built)} new package(s) of {version}-{release} ({', '.join(built)}): "
+              f"cannot tell which one it made.[/red]")
+        raise typer.Exit(code=1)
+
+    final_name = node_package_name(built[0], t)
+    final_path = os.path.join(dist, final_name)
+    if os.path.exists(final_path):
+        print(f"[red]Error: {final_path} already exists. The new package stays as "
+              f"{os.path.join(dist, built[0])}.[/red]")
+        raise typer.Exit(code=1)
+    try:
+        os.rename(os.path.join(dist, built[0]), final_path)
+        sha256 = file_sha256(final_path)
+        # The line of sha256sum, with no directory: SHA256SUMS joins these
+        # lines, and install.sh looks for the bare name of the package.
+        with open(final_path + ".sha256", "w", encoding="utf-8") as f:
+            f.write(f"{sha256}  {final_name}\n")
+    except OSError as e:
+        print(f"[red]Error: cannot name or sum the package: {e.filename}: {e.strerror}[/red]")
+        raise typer.Exit(code=1)
+
+    cleaned = remove_package_staging(t)
+    pruned = prune_node_packages(dist, t, keep)
+
+    report_stale_agents()
+    if load_registered_projects():
+        final_messages.append(
+            "[yellow]outputs/ was made again, without the yunos of the registered projects. "
+            "Build them again (yunetas build <project>) before you push them from this "
+            "machine.[/yellow]"
+        )
+    final_messages.append(
+        f"\n[green]package done[/green]: {what}\n"
+        f"    {final_path}  ({human_bytes(os.path.getsize(final_path))})\n"
+        f"    sha256 {sha256}\n"
+    )
+    print("\n".join(final_messages))
+    if not cleaned or not pruned:
+        raise typer.Exit(code=1)
+
+
 def version_callback(value: bool):
     if value:
         print(f"{__version__}")
@@ -1471,7 +2091,7 @@ def app_main(
 #   registered, so a new command can never silently vanish from the help.
 #--------------------------------------------------#
 EXTENDED_HELP_GROUPS = [
-    ("Build", ["init", "build", "clean", "test"]),
+    ("Build", ["init", "build", "clean", "test", "package"]),
     ("Projects", ["register-project", "unregister-project", "list-projects"]),
     ("Deploy targets", ["register-node", "unregister-node", "list-nodes"]),
     ("Deploy", ["sync", "sync-binaries", "sync-configs", "upgrade-yunos", "set-start-priorities"]),

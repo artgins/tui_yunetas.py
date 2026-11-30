@@ -42,6 +42,10 @@ yunetas test [-j N] [--serial] [--clean]
                               # make -jN install (SDK + root build/), then ctest -jN
                               # (serially on an SDK older than 7.26.3); the log is
                               # build/<date>.j<N>.txt
+yunetas package [-n|-y|-j N|--keep N]
+                              # the .deb/.rpm of this machine's target: only at the tag,
+                              # with a clean tree and the release .config; the SDK is
+                              # built from scratch, then the builder of packages/ runs
 
 # External projects (registry in ~/.yuneta/projects.json, machine-local)
 yunetas register-project <path>     # <path> must contain yunos/CMakeLists.txt
@@ -112,6 +116,57 @@ agent run by hand is restarted with `--stop` and its own command line again.
 Run the command as the user that owns the agents. It is never automatic: the
 release suite builds on a node in a worktree of its own, and an automatic
 restart would load that build into the node's agents.
+
+
+# The package of this machine
+
+`yunetas package` makes the `.deb` or the `.rpm` of the machine on which it
+runs. It runs only on a machine that builds the SDK from source:
+
+```shell
+yunetas package -n            # check the tree and show the plan
+yunetas package               # ask, then build the SDK from scratch and make the package
+```
+
+It refuses to start, and builds nothing, in these cases:
+
+- `HEAD` is not the tag of `YUNETA_VERSION`.
+- `git status --porcelain` shows a change or an untracked file.
+- `.config` is not the release configuration: each symbol at the value that
+  `alldefconfig` gives it.
+- The external libraries are not those of `configure-libs.sh`.
+- The disk does not have about two times the size of the payload.
+
+A version and release (`7.32.6-1`) does not identify a build: between two tags
+the numbers do not change while the code does. The `.config` of the machine
+goes into the package, and a development `.config` has
+`CONFIG_DEBUG_TRACK_MEMORY` on. That is why the gates exist.
+
+Then it does the same as `yunetas init --sdk-only` and `yunetas build
+--sdk-only`, and runs the builder of `packages/` for the arch (`AMD64.sh`,
+`RISCV64.sh`, `x86_64.sh`, ...). The package goes to
+`packages/<deb|rpm>/dist/`, with its target in its name and its `.sha256`
+beside it:
+
+```text
+yuneta-agent-7.32.6-1-amd64-debian-12.deb
+yuneta-agent-7.32.6-1-amd64-debian-12.deb.sha256
+```
+
+The target is the `ID` and `VERSION_ID` of `/etc/os-release`. The packages of
+the release workflow have the plain name (`yuneta-agent-7.32.6-1-amd64.deb`),
+so the two kinds of package do not replace each other on a GitHub release.
+
+When `dist/` already has a package of this version and release, the command
+makes nothing, because two packages of one version and release have
+different bytes. It removes the
+staging tree of the builder, and it keeps the newest `--keep` packages of the
+target in `dist/` (2 by default). A package with the builder's own name is
+not removed.
+
+The build replaces `outputs/`, so the yunos of the registered projects are
+not there after it. Build them again before you push them from this machine.
+The agents are installed again too: `yunetas restart-agents` starts them.
 
 
 # Deploy flow
