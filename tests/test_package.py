@@ -211,6 +211,16 @@ def test_refused_with_another_configuration(tree):
     assert calls(tree) == []
 
 
+def test_the_advice_keeps_the_copy_out_of_the_tree(tree):
+    """Up to 1.0.9 the advice was `cp .config .config.mine`: the copy made the
+    tree not clean, and the next run refused for that."""
+    (tree["base"] / ".config").write_text(RELEASE_CONFIG + "CONFIG_DEBUG_TRACK_MEMORY=y\n")
+    r = run("-y")
+    text = " ".join(out(r).split())
+    assert "cp .config ~/yunetas.config.mine && alldefconfig" in text
+    assert "cp .config .config.mine" not in text
+
+
 def test_refused_with_old_external_libraries(tree):
     (tree["base"] / "kernel" / "c" / "linux-ext-libs" / "VERSION_INSTALLED.txt").write_text("1.4\n")
     r = run("-y")

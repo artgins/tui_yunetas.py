@@ -1787,7 +1787,9 @@ def package_problems(t, version):
                 problems.append(
                     f".config is not the release configuration (alldefconfig):\n{shown}\n"
                     f"      To use the release configuration, in {YUNETAS_BASE}: "
-                    f"cp .config .config.mine && alldefconfig"
+                    f"cp .config ~/yunetas.config.mine && alldefconfig "
+                    f"(keep the copy out of the tree: a file there makes the tree "
+                    f"not clean, and the package is refused)"
                 )
 
     detail = ext_libs_mismatch()

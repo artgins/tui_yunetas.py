@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 1.1.0 -- 02-Dec-2026
+- **`yunetas package`: its advice for the release configuration keeps the
+  copy of `.config` out of the tree.** The advice was `cp .config
+  .config.mine && alldefconfig`. That copy is an untracked file in the tree,
+  so the next `yunetas package` refused: the tree was not clean. Now it says
+  `cp .config ~/yunetas.config.mine && alldefconfig`.
+
 ## 1.0.9 -- 30-Nov-2026
 - **New command `yunetas package`: the package of this machine.** It makes
   the `.deb` or the `.rpm` of the machine on which it runs, from the tag of
