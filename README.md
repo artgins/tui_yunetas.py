@@ -237,7 +237,11 @@ credential. The password comes from `$YUNETA_OAUTH_PASSW` (and the secret of
 a confidential client from `$YUNETA_OAUTH_CLIENT_SECRET`). The CLI never puts
 them on a command line, where any local user reads them in `ps`: the agent
 tools inherit them in the environment, and the CLI's own `ycommand` calls log
-in once and carry the token.
+in once and carry the token. The token is not on a command line either
+(1.1.2): each `ycommand` call gets it in its environment (`--jwt-env`), and a
+`$YUNETA_OAUTH_JWT` you give is inherited by the tools. This needs a
+`ycommand` that takes `--jwt-env` (the SDK after 7.33.0); with an older one
+the token still goes as `-j <jwt>`, readable in `ps` while each call runs.
 
 A node whose agent listens only on its loopback (ws:// on 1991, the default)
 can be reached over SSH instead, with no OAuth2:

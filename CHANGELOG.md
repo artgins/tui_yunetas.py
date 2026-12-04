@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+## 1.1.2 -- 04-Dec-2026
+- **Security: the OAuth2 token of a `--node` is no longer on the command
+  line of `ycommand`.** The CLI and the agent tools log in once and give the
+  access token to each `ycommand` call. It went as `-j <jwt>`, and every
+  local user of the operator's machine reads the arguments of a process
+  (`ps`, `/proc/<pid>/cmdline`): the token was there for each call of a
+  `sync`, a token good for the node until it expires. Now, with a `ycommand`
+  that takes `--jwt-env` (the SDK after 7.33.0), the token goes in the
+  environment of the call, which only its owner reads, and the arguments
+  only name the variable:
+
+  ```
+  ycommand -u wss://myhost:1993 --jwt-env YUNETA_YCOMMAND_JWT -c '*list-yunos'
+  ```
+
+  `ycommand` takes it out of its own environment at once. With an older
+  `ycommand` (its `--help` is read once per run) the call is `-j <jwt>` as
+  before: update the SDK of the machine the CLI runs on to close this.
+  And a token given in `$YUNETA_OAUTH_JWT` is no longer forwarded to the
+  agent tools as `-j <jwt>` on their own command line: they inherit the
+  variable, which is now the default of their `--jwt`. `--jwt <token>` still
+  works, for a script that has no other way. `$YUNETA_YCOMMAND_JWT` is the
+  CLI's own: it is not given to an agent it restarts, nor to a tool.
+
 ## 1.1.1 -- 04-Dec-2026
 - **Security: the SSH tunnel to a node (`register-node --ssh`, `--tunnel`)
   checks its target and says its bind address.** Two changes, and no command

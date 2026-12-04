@@ -13,6 +13,7 @@ tools.
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -208,13 +209,56 @@ def obtain_jwt(args):
 TLS_FLAGS = []
 
 
+#   The jwt of a ycommand call goes in the environment, not on its command
+#   line: every local user reads the arguments of a process (`ps`,
+#   /proc/<pid>/cmdline), and only its owner reads its environment. ycommand
+#   takes it with --jwt-env <VARIABLE> (SDK after 7.33.0) and removes it from
+#   its own environment at once. An older ycommand does not know the option:
+#   it gets `-j <jwt>` as before.
+#   The variable is one of this process and its ycommand calls only, not the
+#   operator's $YUNETA_OAUTH_JWT: a token this process got with a login must
+#   not become the token of a tool started later, which logs in by itself.
+ENV_OAUTH_JWT = "YUNETA_OAUTH_JWT"
+ENV_YCOMMAND_JWT = "YUNETA_YCOMMAND_JWT"
+_TAKES_JWT_ENV = {}     # ycommand path -> bool, asked once per run
+
+
+def ycommand_takes_jwt_env(ycommand):
+    """True when this ycommand knows --jwt-env (read in its --help, once)."""
+    if ycommand not in _TAKES_JWT_ENV:
+        takes = False
+        if ycommand:
+            try:
+                res = subprocess.run([ycommand, "--help"], capture_output=True, text=True,
+                                     stdin=subprocess.DEVNULL, timeout=20)
+                takes = "--jwt-env" in (res.stdout or "")
+            except (OSError, subprocess.SubprocessError):
+                takes = False
+        _TAKES_JWT_ENV[ycommand] = takes
+    return _TAKES_JWT_ENV[ycommand]
+
+
+def jwt_args(ycommand, jwt):
+    """
+    The arguments that give `jwt` to a ycommand call of this process, [] when
+    there is none. With a ycommand that takes --jwt-env the jwt is put in
+    $YUNETA_YCOMMAND_JWT of THIS process, which its ycommand calls inherit,
+    and the arguments only name the variable. Else `-j <jwt>`.
+    """
+    if not jwt:
+        return []
+    if ycommand_takes_jwt_env(ycommand):
+        os.environ[ENV_YCOMMAND_JWT] = jwt
+        return ["--jwt-env", ENV_YCOMMAND_JWT]
+    return ["-j", jwt]
+
+
 def ycmd_base(ycommand, url, jwt):
-    """Base ycommand argv: binary + optional -u url + optional -j jwt + TLS."""
+    """Base ycommand argv: binary + optional -u url + the jwt (jwt_args()) + TLS."""
     cmd = [ycommand]
     if url:
         cmd += ["-u", url]
-    if jwt:
-        cmd += ["-j", jwt]
+    cmd += jwt_args(ycommand, jwt)
     cmd += TLS_FLAGS
     return cmd
 
@@ -259,8 +303,9 @@ def add_agent_arguments(ap):
     auth.add_argument("-X", "--user-passw", default=os.environ.get("YUNETA_OAUTH_PASSW"),
                       help="OAuth2 password (default: $YUNETA_OAUTH_PASSW, which "
                            "keeps it out of the process list).")
-    auth.add_argument("-j", "--jwt", default=None,
-                      help="reuse this jwt directly (skip the login).")
+    auth.add_argument("-j", "--jwt", default=os.environ.get(ENV_OAUTH_JWT),
+                      help="reuse this jwt directly (skip the login; default: "
+                           "$YUNETA_OAUTH_JWT, which keeps it out of the process list).")
 
     tls = ap.add_argument_group("TLS (wss:// agent)")
     tls.add_argument("--ssl-trusted-certificate", default=None,

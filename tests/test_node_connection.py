@@ -8,9 +8,12 @@
 #       because ycommand runs its own password grant whenever it is given an
 #       issuer and a user id, and it knows no --client-secret.
 #
+import os
+
 import pytest
 
 import yunetas.main as m
+from yunetas.agent_tools import common
 
 NODE = {
     "name": "prod",
@@ -26,8 +29,11 @@ TLS = ["--ssl-trusted-certificate", "/ca.pem", "--ssl-server-name", "agent"]
 
 @pytest.fixture
 def env(monkeypatch):
-    for name in (m.ENV_OAUTH_PASSW, m.ENV_OAUTH_CLIENT_SECRET, m.ENV_OAUTH_JWT):
+    for name in (m.ENV_OAUTH_PASSW, m.ENV_OAUTH_CLIENT_SECRET, m.ENV_OAUTH_JWT,
+            common.ENV_YCOMMAND_JWT):
         monkeypatch.delenv(name, raising=False)
+    # a ycommand that knows no --jwt-env (an SDK up to 7.33.0), unless a test says otherwise
+    monkeypatch.setattr(common, "ycommand_takes_jwt_env", lambda ycommand: False)
     return monkeypatch
 
 
@@ -48,10 +54,68 @@ def test_tool_args_carry_no_secret(env):
     assert ["-x", "me@invalid"] == args[args.index("-x"):args.index("-x") + 2]
 
 
-def test_tool_args_forward_a_given_jwt(env):
+def test_tool_args_carry_no_jwt(env):
+    # the tool inherits $YUNETA_OAUTH_JWT, the default of its --jwt (up to 1.1.1: `-j <jwt>`)
     env.setenv(m.ENV_OAUTH_JWT, "a.b.c")
     args = connection().args()
-    assert args[-2:] == ["-j", "a.b.c"]
+    assert "a.b.c" not in args and "-j" not in args
+
+
+def test_ycommand_args_give_the_jwt_in_the_environment(env):
+    # a ycommand that takes --jwt-env: the jwt is not an argument (`ps` shows the arguments)
+    env.setenv(m.ENV_OAUTH_JWT, "a.b.c")
+    env.setattr(common, "ycommand_takes_jwt_env", lambda ycommand: True)
+    args = connection().ycommand_args()
+    assert args == ["-u", NODE["url"], "--jwt-env", common.ENV_YCOMMAND_JWT] + TLS
+    assert "a.b.c" not in args
+    assert os.environ[common.ENV_YCOMMAND_JWT] == "a.b.c"
+
+
+def test_ycmd_base_of_the_tools(env):
+    assert common.ycmd_base("ycommand", "wss://n:1993", "a.b.c")[:5] == \
+        ["ycommand", "-u", "wss://n:1993", "-j", "a.b.c"]
+    env.setattr(common, "ycommand_takes_jwt_env", lambda ycommand: True)
+    cmd = common.ycmd_base("ycommand", "wss://n:1993", "x.y.z")
+    assert cmd[:5] == ["ycommand", "-u", "wss://n:1993", "--jwt-env", common.ENV_YCOMMAND_JWT]
+    assert "x.y.z" not in cmd and os.environ[common.ENV_YCOMMAND_JWT] == "x.y.z"
+    assert common.ycmd_base("ycommand", None, None)[:1] == ["ycommand"]
+
+
+def test_the_jwt_of_the_ycommand_calls_reaches_no_agent_nor_tool(env):
+    env.setenv(common.ENV_YCOMMAND_JWT, "a.b.c")
+    assert common.ENV_YCOMMAND_JWT not in m.agent_env()
+    seen = {}
+
+    def fake_run(cmd, cwd=None, env=None):
+        seen["env"] = env
+
+        class Result:
+            returncode = 0
+        return Result()
+
+    env.setattr(m.subprocess, "run", fake_run)
+    assert m.run_agent_tool("sync_configs.py", []) == 0
+    assert common.ENV_YCOMMAND_JWT not in seen["env"]
+
+
+def test_ycommand_takes_jwt_env_reads_the_help_once(monkeypatch):
+    calls = []
+
+    class Result:
+        stdout = "  -j, --jwt=JWT\n      --jwt-env=VARIABLE   Name of the environment variable\n"
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return Result()
+
+    monkeypatch.setattr(common.subprocess, "run", fake_run)
+    monkeypatch.setattr(common, "_TAKES_JWT_ENV", {})
+    assert common.ycommand_takes_jwt_env("/x/ycommand") is True
+    assert common.ycommand_takes_jwt_env("/x/ycommand") is True
+    assert calls == [["/x/ycommand", "--help"]]
+    Result.stdout = "  -j, --jwt=JWT\n"
+    assert common.ycommand_takes_jwt_env("/y/ycommand") is False
+    assert common.ycommand_takes_jwt_env(None) is False
 
 
 def test_ycommand_args_log_in_once(env):

@@ -3,7 +3,7 @@ from rich import print
 from rich.console import Console
 from rich.markup import escape
 from .__version__ import __version__
-from .agent_tools.common import obtain_jwt
+from .agent_tools.common import ENV_YCOMMAND_JWT, jwt_args, obtain_jwt
 from typing import Optional, List
 from pathlib import Path
 import fnmatch
@@ -1203,7 +1203,7 @@ def agent_env():
     launches; they would keep them in /proc/<pid>/environ and in core dumps.
     """
     env = os.environ.copy()
-    for key in (ENV_OAUTH_PASSW, ENV_OAUTH_CLIENT_SECRET, ENV_OAUTH_JWT):
+    for key in (ENV_OAUTH_PASSW, ENV_OAUTH_CLIENT_SECRET, ENV_OAUTH_JWT, ENV_YCOMMAND_JWT):
         env.pop(key, None)
     return env
 
@@ -2469,7 +2469,9 @@ class NodeConnection:
         and the client secret are NOT put on the tool's command line, where
         any local user reads them in `ps` for the whole run: the tool inherits
         them in $YUNETA_OAUTH_PASSW / $YUNETA_OAUTH_CLIENT_SECRET and logs in
-        once with them.
+        once with them. Nor is a jwt given in $YUNETA_OAUTH_JWT (up to 1.1.1
+        it went as `-j <jwt>`): the tool inherits it too, as the default of
+        its --jwt.
         """
         out = ["-u", self.url]
 
@@ -2477,9 +2479,6 @@ class NodeConnection:
         # authenticated us, and the agent trusts its own loopback.
         if self.url.startswith("wss://"):
             out += self.identity_args() + self.tls_args()
-            jwt = os.environ.get(ENV_OAUTH_JWT)
-            if jwt:
-                out += ["-j", jwt]
 
         return out
 
@@ -2520,13 +2519,15 @@ class NodeConnection:
         own password grant whenever it is given an issuer and a user id, even
         next to -j, so the identity flags must not travel with the jwt. And it
         knows no --client-secret: a confidential client is handled by the
-        token request in get_jwt().
+        token request in get_jwt(). The jwt goes as jwt_args() gives it: in
+        the environment (--jwt-env) with a ycommand that takes it there, and
+        as `-j <jwt>` with an older one.
         """
         out = ["-u", self.url]
         if self.url.startswith("wss://"):
             jwt = self.get_jwt()
             if jwt:
-                out += ["-j", jwt] + self.tls_args()
+                out += jwt_args(ycommand_path(), jwt) + self.tls_args()
             else:
                 out += self.identity_args() + self.tls_args()
         return out
@@ -2724,6 +2725,7 @@ def run_agent_tool(script_name, args, cwd=None):
 
     env = os.environ.copy()
     env.setdefault("YUNETAS_BASE", YUNETAS_BASE)
+    env.pop(ENV_YCOMMAND_JWT, None)     # the token of this CLI's own ycommand calls: the tool logs in itself
     result = subprocess.run(
         [sys.executable, "-m", module] + list(args), cwd=cwd, env=env
     )
