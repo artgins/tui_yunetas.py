@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+## 1.1.1 -- 04-Dec-2026
+- **Security: the SSH tunnel to a node (`register-node --ssh`, `--tunnel`)
+  checks its target and says its bind address.** Two changes, and no command
+  or option changes:
+    - The SSH target and the agent port are checked, at `register-node` and
+      each time a `--node` opens its tunnel (the registry can be edited by
+      hand). The target is `host` or `user@host`: one that starts with `-`,
+      or has a blank or a control character, is refused with an error, and
+      so is a port out of 1-65535. `ssh` also gets `--` before the target.
+      Up to 1.1.0 a target such as `-oProxyCommand=...` was read by `ssh` as
+      an option, and ran a command.
+    - The forward names its bind address, so `GatewayPorts yes` in the
+      operator's `ssh_config` cannot open the port to the network:
+
+      ```
+      ssh -N -o ConnectTimeout=20 -o ExitOnForwardFailure=yes \
+          -L 127.0.0.1:41873:127.0.0.1:1991 -- yuneta@myhost
+      ```
+
+  **What stays open.** The agent takes a peer of its loopback for the local
+  user `yuneta`, by its address alone, and the tunnel brings that loopback to
+  a TCP port of the operator's machine. While a command runs:
+    - any local account of that machine can connect to the port (it is in
+      the `ssh` line of `ps`) and command the agent of the node as `yuneta`;
+    - the port is picked and released before `ssh` binds it, so another
+      local account can bind it first, and the CLI then sends it what was
+      meant for the node (configs, binaries).
+
+  On a workstation shared with other accounts, register the node with
+  `--url wss://...` and log in with OAuth2 instead of `--ssh`. Tests:
+  `test_node_tunnel_argv.py`.
+
 ## 1.1.0 -- 02-Dec-2026
 - **`yunetas package`: its advice for the release configuration keeps the
   copy of `.config` out of the tree.** The advice was `cp .config

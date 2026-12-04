@@ -461,6 +461,13 @@ def register_node(
     if not url and not ssh:
         print("[red]Error: give --url (reachable agent) or --ssh (tunnel), or both.[/red]")
         raise typer.Exit(code=1)
+    if ssh:
+        try:
+            check_ssh_target(ssh)
+            check_agent_port(agent_port)
+        except ValueError as e:
+            print(f"[red]Error: {escape(str(e))}.[/red]")
+            raise typer.Exit(code=1)
 
     nodes = load_registered_nodes()
     if any(n.get("name") == name for n in nodes):
@@ -2296,6 +2303,68 @@ def _free_local_port():
         return s.getsockname()[1]
 
 
+def check_ssh_target(target):
+    """
+    The SSH target of a node (`host`, `user@host`, or a Host of ssh_config),
+    or ValueError. `--ssh` takes any text and the registry is a file that can
+    be edited by hand: a target that starts with `-` would be read by ssh as
+    an option (`-oProxyCommand=...` runs a command), and one with a blank is
+    never a host.
+    """
+    if not isinstance(target, str) or not target:
+        raise ValueError("the SSH target is empty")
+    if target.startswith("-"):
+        raise ValueError(
+            f"the SSH target '{target}' starts with '-': ssh would read it as an option"
+        )
+    for ch in target:
+        if ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F:
+            raise ValueError(f"the SSH target {target!r} has a blank or a control character")
+    user, at, host = target.rpartition("@")
+    if at and (not user or not host or host.startswith("-")):
+        raise ValueError(f"the SSH target '{target}' is not host or user@host")
+    return target
+
+
+def check_agent_port(port):
+    """A TCP port as an int in 1..65535, or ValueError."""
+    if isinstance(port, bool):
+        raise ValueError(f"the agent port {port!r} is not a port")
+    try:
+        value = int(port)
+    except (TypeError, ValueError):
+        raise ValueError(f"the agent port {port!r} is not a number")
+    if not 1 <= value <= 65535:
+        raise ValueError(f"the agent port {value} is out of range (1-65535)")
+    return value
+
+
+def ssh_tunnel_argv(ssh_target, local_port, agent_port):
+    """
+    The argv of the ssh that forwards 127.0.0.1:<local_port> of this machine
+    to the agent port on the loopback of the node.
+
+    The bind address is said in the -L: without it, `GatewayPorts yes` in the
+    operator's ssh_config opens the port to the network. `--` ends the
+    options, so the target is never one.
+
+    WHAT STAYS OPEN: the port is TCP on this machine's loopback, and the
+    agent takes whoever reaches its loopback for the local user yuneta. So
+    while the command runs, any local account of this machine can connect to
+    the port and command the node, and one that binds the port before ssh
+    does (see _free_local_port) is taken for the tunnel. On a machine shared
+    with other accounts, register the node with --url wss://... instead.
+    """
+    target = check_ssh_target(ssh_target)
+    return [
+        "ssh", "-N",
+        "-o", "ConnectTimeout=20",
+        "-o", "ExitOnForwardFailure=yes",
+        "-L", f"127.0.0.1:{check_agent_port(local_port)}:127.0.0.1:{check_agent_port(agent_port)}",
+        "--", target,
+    ]
+
+
 class NodeConnection:
     """
     Resolve a registered node into the arguments the agent tools need, and
@@ -2307,7 +2376,10 @@ class NodeConnection:
               1993 with OAuth2). `url` is used as-is.
       tunnel  only the node's LOCAL agent port is open (ws:// on 1991 bound
               to 127.0.0.1, which is the default and the safer posture). We
-              forward a local port over SSH and talk to that.
+              forward a local port over SSH and talk to that. The agent
+              takes whoever is on its loopback for the local user yuneta,
+              and the forwarded port is open to every local account of this
+              machine while the command runs: see ssh_tunnel_argv().
 
     Used as a context manager so the tunnel dies with the command, including
     on failure — a leaked `ssh -N` would silently keep a port open.
@@ -2328,18 +2400,15 @@ class NodeConnection:
 
         use_tunnel = bool(ssh_target) and (self.force_tunnel or not url)
         if use_tunnel:
-            remote_port = int(node.get("agent_port", 1991))
             local_port = _free_local_port()
+            try:
+                remote_port = check_agent_port(node.get("agent_port", 1991))
+                argv = ssh_tunnel_argv(ssh_target, local_port, remote_port)
+            except ValueError as e:
+                print(f"[red]Error: node '{escape(str(node.get('name')))}': {escape(str(e))}.[/red]")
+                raise typer.Exit(code=1)
             print(f"[cyan]Tunnelling {ssh_target}:{remote_port} -> 127.0.0.1:{local_port}[/cyan]")
-            self.proc = subprocess.Popen(
-                [
-                    "ssh", "-N",
-                    "-o", "ConnectTimeout=20",
-                    "-o", "ExitOnForwardFailure=yes",
-                    "-L", f"{local_port}:127.0.0.1:{remote_port}",
-                    ssh_target,
-                ]
-            )
+            self.proc = subprocess.Popen(argv)
             if not self._wait_for_port(local_port):
                 self.__exit__(None, None, None)
                 print(f"[red]Error: SSH tunnel to '{ssh_target}' did not come up.[/red]")

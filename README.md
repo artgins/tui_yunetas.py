@@ -239,6 +239,23 @@ them on a command line, where any local user reads them in `ps`: the agent
 tools inherit them in the environment, and the CLI's own `ycommand` calls log
 in once and carry the token.
 
+A node whose agent listens only on its loopback (ws:// on 1991, the default)
+can be reached over SSH instead, with no OAuth2:
+
+```shell
+yunetas register-node edge --ssh yuneta@myhost     # --agent-port N if not 1991
+yunetas sync -n --node edge
+yunetas sync --node prod --tunnel                  # a node with --url AND --ssh: force the tunnel
+```
+
+The target is `host` or `user@host`; one that starts with `-` or has a blank
+is refused. **Use `--ssh` only on a machine that is yours alone.** The agent
+takes whoever is on its loopback for the local user `yuneta`, and the tunnel
+is `ssh -L 127.0.0.1:<port>:127.0.0.1:1991`: while a command runs, any local
+account of your machine can connect to that port and command the node, and
+one that binds the port before `ssh` does receives what the CLI sends. On a
+shared workstation, register the node with `--url wss://...`.
+
 
 # How to build this package
 
