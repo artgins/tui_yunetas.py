@@ -22,9 +22,12 @@
   before: update the SDK of the machine the CLI runs on to close this.
   And a token given in `$YUNETA_OAUTH_JWT` is no longer forwarded to the
   agent tools as `-j <jwt>` on their own command line: they inherit the
-  variable, which is now the default of their `--jwt`. `--jwt <token>` still
-  works, for a script that has no other way. `$YUNETA_YCOMMAND_JWT` is the
-  CLI's own: it is not given to an agent it restarts, nor to a tool.
+  variable and take it when they have no `--jwt`, for a `wss://` url only.
+  A node reached through an SSH tunnel (`ws://`) gets no token, as before:
+  its agent trusts its loopback, and a token it does not accept would refuse
+  the call. `--jwt <token>` still works, for a script that has no other way.
+  `$YUNETA_YCOMMAND_JWT` is the CLI's own: it is not given to an agent it
+  restarts, nor to a tool.
 
 ## 1.1.1 -- 04-Dec-2026
 - **Security: the SSH tunnel to a node (`register-node --ssh`, `--tunnel`)

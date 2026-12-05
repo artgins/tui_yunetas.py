@@ -72,3 +72,22 @@ def test_obtain_jwt_refuses_a_discovery_document_without_a_token_endpoint(module
         module.obtain_jwt(args)
     assert e.value.code == 2
     assert "OIDC discovery failed" in capsys.readouterr().out
+
+
+def no_login_args(url):
+    return types.SimpleNamespace(
+        jwt=None, url=url, user_id=None, user_passw=None, issuer=None,
+        token_endpoint=None, client_id=None, client_secret=None,
+    )
+
+
+def test_obtain_jwt_takes_the_environment_for_a_wss_url(monkeypatch):
+    monkeypatch.setenv(common.ENV_OAUTH_JWT, "a.b.c")
+    assert common.obtain_jwt(no_login_args("wss://node.invalid:1993")) == "a.b.c"
+
+
+def test_obtain_jwt_ignores_the_environment_for_a_tunnel(monkeypatch):
+    # a ws:// agent behind an SSH tunnel trusts its loopback: a token it does
+    # not accept would refuse what the tunnel lets in (1.1.2 sent it)
+    monkeypatch.setenv(common.ENV_OAUTH_JWT, "a.b.c")
+    assert common.obtain_jwt(no_login_args("ws://127.0.0.1:41991")) is None

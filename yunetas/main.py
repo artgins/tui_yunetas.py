@@ -2470,8 +2470,9 @@ class NodeConnection:
         any local user reads them in `ps` for the whole run: the tool inherits
         them in $YUNETA_OAUTH_PASSW / $YUNETA_OAUTH_CLIENT_SECRET and logs in
         once with them. Nor is a jwt given in $YUNETA_OAUTH_JWT (up to 1.1.1
-        it went as `-j <jwt>`): the tool inherits it too, as the default of
-        its --jwt.
+        it went as `-j <jwt>`): the tool inherits it too, and takes it when
+        it has no --jwt, for a wss:// url only (a tunnelled ws:// agent
+        trusts its loopback).
         """
         out = ["-u", self.url]
 

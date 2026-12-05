@@ -158,11 +158,17 @@ def obtain_jwt(args):
     Return one jwt to reuse on every ycommand call, or None for a local/
     unauthenticated run:
       * --jwt given                                 -> used verbatim.
+      * $YUNETA_OAUTH_JWT, with a wss:// url        -> used verbatim.
       * user-id + passw + (issuer | token-endpoint) -> password grant, once.
       * otherwise                                   -> None (local ws:// needs none).
+    The variable is not taken for a ws:// url: an agent reached through an
+    SSH tunnel trusts its loopback, and a token it does not accept would
+    refuse what the tunnel lets in.
     """
     if args.jwt:
         return args.jwt
+    if (getattr(args, "url", None) or "").startswith("wss://") and os.environ.get(ENV_OAUTH_JWT):
+        return os.environ[ENV_OAUTH_JWT]
     if not (args.user_id and args.user_passw and (args.issuer or args.token_endpoint)):
         return None
     try:
@@ -303,9 +309,10 @@ def add_agent_arguments(ap):
     auth.add_argument("-X", "--user-passw", default=os.environ.get("YUNETA_OAUTH_PASSW"),
                       help="OAuth2 password (default: $YUNETA_OAUTH_PASSW, which "
                            "keeps it out of the process list).")
-    auth.add_argument("-j", "--jwt", default=os.environ.get(ENV_OAUTH_JWT),
-                      help="reuse this jwt directly (skip the login; default: "
-                           "$YUNETA_OAUTH_JWT, which keeps it out of the process list).")
+    auth.add_argument("-j", "--jwt", default=None,
+                      help="reuse this jwt directly (skip the login). With a wss:// "
+                           "url and no --jwt, $YUNETA_OAUTH_JWT is used, which keeps "
+                           "it out of the process list.")
 
     tls = ap.add_argument_group("TLS (wss:// agent)")
     tls.add_argument("--ssl-trusted-certificate", default=None,
