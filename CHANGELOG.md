@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 1.4.0 -- 10-Dec-2026
+- **`yunetas config`: the `.config` of the SDK with no menus**, for scripts
+  and nodes.
+    - `show [--all]` prints the options away from their default, with the
+      default beside each one (`--all`: every option).
+    - `set NAME=VALUE...` goes through kconfiglib, so the rules of the
+      `Kconfig` apply (dependencies, choices). It writes nothing when one
+      option is refused or does not take its value, and names the reason.
+    - `defaults [-o FILE]` writes every option at its default, in the
+      `.config` (the old one kept as `.config.old`) or in another file.
+    - `diff [--init]` compares the `.config` with the release configuration,
+      or with the one of the last `init`. It names each option that differs
+      and exits with `0` (the same), `1` (different) or `2` (it cannot tell).
+
+  The `build-package` job of agent22 (SDK after 7.34.10) uses `config diff`,
+  and the release workflow uses `config defaults`. Neither needs the
+  `alldefconfig` script of a separate kconfiglib any more.
+
 ## 1.3.0 -- 10-Dec-2026
 - **`yunetas menuconfig` edits the `.config` of the SDK**, from any
   directory. kconfiglib is now a dependency of the CLI, and the menus are its

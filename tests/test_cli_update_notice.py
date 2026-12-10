@@ -19,7 +19,12 @@ from typer.testing import CliRunner
 import yunetas.cli_update_notice as cun
 import yunetas.main as m
 
-runner = CliRunner()
+# stderr apart from stdout: click 8.1 (the typer of Python 3.9, RHEL 9) mixes
+# them unless told; click 8.2 always keeps them apart and has no such argument.
+try:
+    runner = CliRunner(mix_stderr=False)
+except TypeError:
+    runner = CliRunner()
 DAY = 24 * 3600
 
 

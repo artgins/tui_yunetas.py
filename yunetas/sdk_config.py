@@ -112,6 +112,71 @@ def run_menuconfig(yunetas_base):
         kconfiglib_menuconfig.menuconfig(kconf)
 
 
+def write_default_config_to(yunetas_base, path):
+    """
+    Write the default configuration in `path` (a file of the caller, not the
+    .config). Raises KconfigUnavailable, OSError.
+    """
+    text = default_config_text(yunetas_base)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def symbol_name(name):
+    """The name of a symbol in the Kconfig: CONFIG_X and X are both X."""
+    if name.startswith("CONFIG_"):
+        return name[len("CONFIG_"):]
+    return name
+
+
+def set_options(yunetas_base, assignments):
+    """
+    Set options of the .config through kconfiglib, which applies the rules of
+    the Kconfig (dependencies, choices, types). `assignments` is a list of
+    (name, value). Answers (changes, errors): the .config is written only
+    when there is no error, and then changes is [(CONFIG_NAME, old, new)].
+    Raises KconfigUnavailable.
+    """
+    config_path = os.path.join(yunetas_base, ".config")
+    errors = []
+    with in_sdk(yunetas_base, config_path):
+        kconf = load_kconfig(yunetas_base)
+        import kconfiglib
+        if os.path.exists(config_path):
+            kconf.load_config(config_path)
+        before = {sym.name: sym.str_value for sym in kconf.unique_defined_syms}
+        wanted = []
+        for name, value in assignments:
+            sym = kconf.syms.get(symbol_name(name))
+            if sym is None or not sym.nodes:
+                errors.append(f"CONFIG_{symbol_name(name)}: no such option in the Kconfig")
+                continue
+            if sym.orig_type in (kconfiglib.BOOL, kconfiglib.TRISTATE) and value not in ("y", "n", "m"):
+                errors.append(f"CONFIG_{sym.name}: '{value}' is not y, n or m")
+                continue
+            if not sym.set_value(value):
+                errors.append(f"CONFIG_{sym.name}: '{value}' is not a value it takes")
+                continue
+            wanted.append((sym, value))
+        for sym, value in wanted:
+            if sym.str_value != value:
+                why = ""
+                if sym.choice is not None:
+                    why = ": it is one of a choice, set the one you want to y"
+                elif sym.direct_dep is not kconf.y:
+                    why = f": it depends on {kconfiglib.expr_str(sym.direct_dep)}"
+                errors.append(f"CONFIG_{sym.name} stays {sym.str_value}, not {value}{why}")
+        if errors:
+            return [], errors
+        changes = [
+            (f"CONFIG_{sym.name}", before.get(sym.name, ""), sym.str_value)
+            for sym in kconf.unique_defined_syms
+            if sym.config_string and before.get(sym.name) != sym.str_value
+        ]
+        kconf.write_config(config_path)
+    return changes, []
+
+
 def read_text(path):
     """The text of a file, or None when it cannot be read."""
     try:

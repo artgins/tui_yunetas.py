@@ -548,6 +548,185 @@ def menuconfig(
     print("[yellow]The .config changed: run 'yunetas init', then 'yunetas build'.[/yellow]")
 
 
+#--------------------------------------------------#
+#   yunetas config: the .config of the SDK with no menus
+#
+#   For scripts and nodes: what `menuconfig` does, one option at a time,
+#   through kconfiglib (the rules of the Kconfig apply). `diff` answers 0
+#   when the .config is the reference, 1 when it is not, 2 when it cannot
+#   tell: the build-package job of agent22 reads it.
+#--------------------------------------------------#
+config_app = typer.Typer(
+    help="The .config of the SDK with no menus: show, set, defaults, diff.",
+    no_args_is_help=True,
+)
+app.add_typer(config_app, name="config")
+
+
+def require_sdk_kconfig():
+    """Refuse a runtime-only node: its .config came with the package, and it has no Kconfig."""
+    if not sdk_has_sources():
+        print(f"[red]Error: no YUNETA_VERSION in '{YUNETAS_BASE}' (runtime-only SDK): "
+              f"the .config came with the package, and there is no Kconfig.[/red]")
+        raise typer.Exit(code=2)
+
+
+def release_config_or_exit():
+    """The release configuration (every option at its default), or exit 2 (said)."""
+    text = release_config_text()
+    if text is None:
+        raise typer.Exit(code=2)
+    return text
+
+
+def sdk_config_text_or_exit():
+    """The text of the .config of the SDK, or exit 2 (said)."""
+    path = os.path.join(YUNETAS_BASE, ".config")
+    text = sdk_config.read_text(path)
+    if text is None:
+        print(f"[red]Error: cannot read {path}. Make it with 'yunetas menuconfig' "
+              f"or 'yunetas config defaults'.[/red]")
+        raise typer.Exit(code=2)
+    return text
+
+
+@config_app.command("show")
+def config_show(
+    all_options: bool = typer.Option(
+        False, "--all", help="Every option of the .config, not only those away from their default."
+    ),
+):
+    """
+    Print the options of the .config that are not at their default (the
+    release configuration), with the default beside each one.
+    """
+    require_sdk_kconfig()
+    here_text = sdk_config_text_or_exit()
+    release_text = release_config_or_exit()
+    here = parse_kconfig(here_text)
+    release = parse_kconfig(release_text)
+    names = sorted(set(here) | set(release)) if all_options else [
+        name for name, _, _ in config_differences(here_text, release_text)
+    ]
+    if not names:
+        print("Every option is at its default (the release configuration).")
+        return
+    for name in names:
+        value = here.get(name, "n")
+        default = release.get(name, "n")
+        mark = "" if value == default else f"    (default {escape(default)})"
+        print(f"{name}={escape(value)}{mark}")
+
+
+@config_app.command("set")
+def config_set(
+    assignments: List[str] = typer.Argument(
+        ..., help="NAME=VALUE (CONFIG_NAME=VALUE too): y/n for an option that is on or off."
+    ),
+):
+    """
+    Set options of the .config through kconfiglib, which applies the rules of
+    the Kconfig (dependencies, choices). Nothing is written when one of them
+    is refused or does not take its value. The old .config is kept as .config.old.
+    """
+    require_sdk_kconfig()
+    pairs = []
+    for item in assignments:
+        if "=" not in item:
+            print(f"[red]Error: '{escape(item)}' is not NAME=VALUE.[/red]")
+            raise typer.Exit(code=2)
+        name, value = item.split("=", 1)
+        pairs.append((name.strip(), value.strip()))
+    try:
+        changes, errors = sdk_config.set_options(YUNETAS_BASE, pairs)
+    except sdk_config.KconfigUnavailable as e:
+        print(f"[red]Error: {escape(str(e))}[/red]")
+        raise typer.Exit(code=2)
+    except OSError as e:
+        print(f"[red]Error: cannot write the .config: {escape(str(e))}[/red]")
+        raise typer.Exit(code=2)
+    if errors:
+        for line in errors:
+            print(f"[red]{escape(line)}[/red]")
+        print("[red]Nothing was written.[/red]")
+        raise typer.Exit(code=1)
+    if not changes:
+        print("The .config did not change.")
+        return
+    for name, old, new in changes:
+        print(f"    {name}: {escape(new)} (was {escape(old)})")
+    print("[yellow]The .config changed: run 'yunetas init', then 'yunetas build'.[/yellow]")
+
+
+@config_app.command("defaults")
+def config_defaults(
+    output: Optional[str] = typer.Option(
+        None, "--output", "-o",
+        help="Write the default configuration in this file instead of the .config of the SDK."
+    ),
+):
+    """
+    Write every option at its default (what alldefconfig writes: the
+    configuration of the release packages). In the .config of the SDK, whose
+    old content is kept as .config.old, or in the file of --output.
+    """
+    require_sdk_kconfig()
+    try:
+        if output:
+            path = os.path.abspath(output)
+            sdk_config.write_default_config_to(YUNETAS_BASE, path)
+            print(f"The default configuration is in {escape(path)}")
+            return
+        before = sdk_config.read_text(os.path.join(YUNETAS_BASE, ".config"))
+        print(sdk_config.write_default_config(YUNETAS_BASE))
+    except sdk_config.KconfigUnavailable as e:
+        print(f"[red]Error: {escape(str(e))}[/red]")
+        raise typer.Exit(code=2)
+    except OSError as e:
+        print(f"[red]Error: cannot write the configuration: {escape(str(e))}[/red]")
+        raise typer.Exit(code=2)
+    after = sdk_config.read_text(os.path.join(YUNETAS_BASE, ".config"))
+    if after == before:
+        print("The .config did not change.")
+        return
+    if before is not None and after is not None:
+        for name, here, there in config_differences(after, before):
+            print(f"    {name}: {escape(here)} (was {escape(there)})")
+    print("[yellow]The .config changed: run 'yunetas init', then 'yunetas build'.[/yellow]")
+
+
+@config_app.command("diff")
+def config_diff(
+    against_init: bool = typer.Option(
+        False, "--init", help="Compare with the .config of the last init, not with the release configuration."
+    ),
+):
+    """
+    Compare the .config with the release configuration (every option at its
+    default), or with the one of the last init. Exit 0 when they are the
+    same, 1 when they differ (each option is named), 2 when it cannot tell.
+    """
+    require_sdk_kconfig()
+    here = sdk_config_text_or_exit()
+    if against_init:
+        there = sdk_config.init_copy_text(YUNETAS_BASE)
+        if there is None:
+            print("[red]Error: no copy of the .config of an init (kept by 'yunetas init' "
+                  "since CLI 1.3.0).[/red]")
+            raise typer.Exit(code=2)
+        where = "at the last init"
+    else:
+        there = release_config_or_exit()
+        where = "in the release"
+    diffs = config_differences(here, there)
+    if not diffs:
+        print(f"The .config is the one {'of the last init' if against_init else 'of the release'}.")
+        return
+    for name, mine, theirs in diffs:
+        print(f"{name}: {escape(mine)} here, {escape(theirs)} {where}")
+    raise typer.Exit(code=1)
+
+
 @app.command(name="register-project")
 def register_project(
     path: str = typer.Argument(..., help="Project root directory (must contain yunos/CMakeLists.txt)."),
@@ -2336,7 +2515,7 @@ def app_main(
 #   registered, so a new command can never silently vanish from the help.
 #--------------------------------------------------#
 EXTENDED_HELP_GROUPS = [
-    ("Build", ["pull", "menuconfig", "init", "build", "clean", "test", "package"]),
+    ("Build", ["pull", "menuconfig", "config", "init", "build", "clean", "test", "package"]),
     ("Projects", ["register-project", "unregister-project", "list-projects"]),
     ("Deploy targets", ["register-node", "unregister-node", "list-nodes"]),
     ("Deploy", ["sync", "sync-binaries", "sync-configs", "upgrade-yunos", "set-start-priorities"]),

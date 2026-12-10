@@ -38,6 +38,8 @@ For more details, see [doc.yuneta.io](https://doc.yuneta.io)
 yunetas pull                  # git pull --ff-only --recurse-submodules: SDK + registered projects
 yunetas menuconfig [--defaults]
                               # edit the .config of the SDK (kconfiglib's menus), from any directory
+yunetas config show|set|defaults|diff
+                              # the same with no menus, for scripts and nodes
 yunetas init                  # create build dirs, compiler/build-type from .config
 yunetas build [-j N]          # make -jN install: SDK + registered projects
 yunetas clean                 # make clean:   SDK + registered projects
@@ -161,6 +163,20 @@ option and say to run `yunetas init`. The warning starts after the first
 
 `yunetas package` makes the release configuration in its own process with
 kconfiglib. It no longer looks for the `alldefconfig` script in the PATH.
+
+`yunetas config` (1.4.0+) does what the menus do, with no terminal:
+
+```shell
+yunetas config show [--all]                 # the options away from their default (--all: every one)
+yunetas config set NAME=VALUE...            # through kconfiglib: dependencies and choices apply
+yunetas config defaults [-o FILE]           # every option at its default, in .config or in FILE
+yunetas config diff [--init]                # against the release configuration, or the last init
+```
+
+`set` writes nothing when one option is refused or does not take its value,
+and names the reason. `diff` names each option that differs, and exits with
+`0` when the files are the same, `1` when they differ, and `2` when it cannot
+tell. The `build-package` job of agent22 uses it.
 
 
 # A newer CLI
