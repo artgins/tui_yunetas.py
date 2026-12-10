@@ -6,6 +6,7 @@ from .__version__ import __version__
 from .agent_tools.common import ENV_YCOMMAND_JWT, jwt_args, obtain_jwt
 from . import cli_update_notice
 from . import git_pull
+from . import sdk_config
 from typing import Optional, List
 from pathlib import Path
 import fnmatch
@@ -183,8 +184,44 @@ def init(
         print("\n".join(final_messages))
         raise typer.Exit(code=1)
 
-    final_messages.append(f"[yellow]init[/yellow] done: created build directories, got compiler and build type from .config ([blue]menuconfig[/blue])\n")
+    if include_sdk:
+        why = sdk_config.keep_init_copy(YUNETAS_BASE)
+        if why:
+            final_messages.append(
+                f"[yellow]WARNING: {escape(why)}: build and test cannot tell when the "
+                f".config changes after this init.[/yellow]"
+            )
+
+    final_messages.append(f"[yellow]init[/yellow] done: created build directories, got compiler and build type from .config ([blue]yunetas menuconfig[/blue])\n")
     print("\n".join(final_messages))
+
+
+def config_changed_since_init():
+    """
+    Lines that say how the .config differs from the one the last `init` used
+    (the compiler and the build type of cmake come from it), or [] when it
+    does not, or when there is nothing to compare (no init since CLI 1.3.0, a
+    runtime-only node).
+    """
+    if not sdk_has_sources():
+        return []
+    then = sdk_config.init_copy_text(YUNETAS_BASE)
+    now = sdk_config.read_text(os.path.join(YUNETAS_BASE, ".config"))
+    if then is None or now is None:
+        return []
+    diffs = config_differences(now, then)
+    if not diffs:
+        return []
+    lines = [
+        "[bold yellow]WARNING: the .config changed after the last init:[/bold yellow]"
+    ]
+    for name, here, there in diffs:
+        lines.append(f"    {name}: {escape(here)} now, {escape(there)} at the init")
+    lines.append(
+        "[bold yellow]The build directories still have the configuration of that init. "
+        "Run 'yunetas init', then build again.[/bold yellow]"
+    )
+    return lines
 
 
 def ensure_ext_libs_installed():
@@ -297,6 +334,7 @@ def build(
     # The SDK build installs the agents straight into /yuneta/agent.
     if include_sdk:
         report_stale_agents()
+        final_messages.extend(config_changed_since_init())
 
     #
     #   Two builds that install a yuno of the same role overwrite each other
@@ -455,6 +493,59 @@ def pull(
 
     final_messages.append(f"\n[yellow]pull[/yellow] done.\n")
     print("\n".join(final_messages))
+
+
+@app.command()
+def menuconfig(
+    defaults: bool = typer.Option(
+        False, "--defaults",
+        help="Write the default configuration (what alldefconfig writes, the one of "
+             "the release packages) instead of opening the menus. The old .config "
+             "is kept as .config.old."
+    ),
+):
+    """
+    Edit the .config of the SDK in the menus of its Kconfig, from any
+    directory (kconfiglib's menuconfig, installed with this CLI). When the
+    .config changes, run 'yunetas init': the compiler and the build type of
+    the build directories come from it.
+    """
+    if not sdk_has_sources():
+        print(f"[red]Error: no YUNETA_VERSION in '{YUNETAS_BASE}' (runtime-only SDK): "
+              f"the .config came with the package, and there is no Kconfig to edit.[/red]")
+        raise typer.Exit(code=1)
+
+    config_path = os.path.join(YUNETAS_BASE, ".config")
+    before = sdk_config.read_text(config_path)
+    try:
+        if defaults:
+            print(sdk_config.write_default_config(YUNETAS_BASE))
+        else:
+            sdk_config.run_menuconfig(YUNETAS_BASE)
+    except sdk_config.KconfigUnavailable as e:
+        print(f"[red]Error: {escape(str(e))}[/red]")
+        raise typer.Exit(code=1)
+    except OSError as e:
+        print(f"[red]Error: cannot write {escape(config_path)}: {escape(str(e))}[/red]")
+        raise typer.Exit(code=1)
+    except Exception as e:
+        if defaults:
+            print(f"[red]Error: the default configuration was not written "
+                  f"({type(e).__name__}: {escape(str(e))}).[/red]")
+        else:
+            # curses.error and the like: the menus need a terminal.
+            print(f"[red]Error: the menus did not open ({type(e).__name__}: {escape(str(e))}). "
+                  f"They need a terminal; 'yunetas menuconfig --defaults' does not.[/red]")
+        raise typer.Exit(code=1)
+
+    after = sdk_config.read_text(config_path)
+    if after == before:
+        print("The .config did not change.")
+        return
+    if before is not None and after is not None:
+        for name, here, there in config_differences(after, before):
+            print(f"    {name}: {escape(here)} (was {escape(there)})")
+    print("[yellow]The .config changed: run 'yunetas init', then 'yunetas build'.[/yellow]")
 
 
 @app.command(name="register-project")
@@ -1547,6 +1638,9 @@ def test(
     build/<date>.j<jobs>.txt: timings are compared between runs of one -j.
     """
     make_jobs = f"-j{jobs}"
+    stale_config = config_changed_since_init()
+    for line in stale_config:
+        print(line)
     process_build_command(DIRECTORIES, ["make", make_jobs, "install"])
     if clean:
         process_build_command(["."], ["make", "clean"])
@@ -1567,6 +1661,8 @@ def test(
         process_build_command(
             ["."], ["ctest", f"-j{ctest_jobs}", "--output-on-failure", "--output-log", filename]
         )
+    for line in stale_config:
+        print(line)
 
 
 #
@@ -1780,27 +1876,15 @@ def git_lines(*args):
 def release_config_text():
     """
     The .config of the release workflow: what `alldefconfig` writes (every
-    symbol at its default), or None (said).
+    symbol at its default), or None (said). Made in this process by
+    kconfiglib, a dependency of the CLI since 1.3.0: up to 1.2.0 it ran the
+    `alldefconfig` of a separate `pipx install kconfiglib`.
     """
-    tool = shutil.which("alldefconfig")
-    if not tool:
-        print("[red]alldefconfig not found: it comes with kconfiglib (pipx install kconfiglib).[/red]")
+    try:
+        return sdk_config.default_config_text(YUNETAS_BASE)
+    except (sdk_config.KconfigUnavailable, OSError) as e:
+        print(f"[red]Cannot make the release configuration (alldefconfig): {escape(str(e))}[/red]")
         return None
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "release.config")
-        env = dict(os.environ)
-        env["KCONFIG_CONFIG"] = path
-        try:
-            r = subprocess.run([tool], cwd=YUNETAS_BASE, env=env, capture_output=True, text=True)
-        except OSError as e:
-            print(f"[red]Cannot run {tool}: {e.strerror}[/red]")
-            return None
-        if r.returncode != 0 or not os.path.isfile(path):
-            print(f"[red]alldefconfig failed in {YUNETAS_BASE}: "
-                  f"{escape((r.stderr or r.stdout).strip())}[/red]")
-            return None
-        with open(path, encoding="utf-8") as f:
-            return f.read()
 
 
 def parse_kconfig(text):
@@ -1913,7 +1997,7 @@ def package_problems(t, version):
                 problems.append(
                     f".config is not the release configuration (alldefconfig):\n{shown}\n"
                     f"      To use the release configuration, in {YUNETAS_BASE}: "
-                    f"cp .config ~/yunetas.config.mine && alldefconfig "
+                    f"cp .config ~/yunetas.config.mine && yunetas menuconfig --defaults "
                     f"(keep the copy out of the tree: a file there makes the tree "
                     f"not clean, and the package is refused)"
                 )
@@ -2252,7 +2336,7 @@ def app_main(
 #   registered, so a new command can never silently vanish from the help.
 #--------------------------------------------------#
 EXTENDED_HELP_GROUPS = [
-    ("Build", ["pull", "init", "build", "clean", "test", "package"]),
+    ("Build", ["pull", "menuconfig", "init", "build", "clean", "test", "package"]),
     ("Projects", ["register-project", "unregister-project", "list-projects"]),
     ("Deploy targets", ["register-node", "unregister-node", "list-nodes"]),
     ("Deploy", ["sync", "sync-binaries", "sync-configs", "upgrade-yunos", "set-start-priorities"]),
@@ -3220,7 +3304,8 @@ def setup_yuneta_environment(reset_outputs=False):
     has_framework_sources = os.path.isfile(yuneta_version_path2)
 
     if not os.path.isfile(yuneta_config_path):
-        print(f"Error: .config file not found in '{YUNETAS_BASE}'.")
+        print(f"Error: .config file not found in '{YUNETAS_BASE}'. Make it with "
+              f"'yunetas menuconfig' (the menus) or 'yunetas menuconfig --defaults'.")
         sys.exit(1)
 
     if reset_outputs and not has_framework_sources:
@@ -3234,7 +3319,7 @@ def setup_yuneta_environment(reset_outputs=False):
         final_messages.append(
             f"\n[yellow]WARNING:[/yellow] The file [green]'yuneta_config.h'[/green] is created "
             f"by init or build option but from options selected previously by "
-            f"[blue]menuconfig[/blue] utility \n"
+            f"[blue]yunetas menuconfig[/blue] \n"
         )
 
 

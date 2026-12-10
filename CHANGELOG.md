@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+## 1.3.0 -- 10-Dec-2026
+- **`yunetas menuconfig` edits the `.config` of the SDK**, from any
+  directory. kconfiglib is now a dependency of the CLI, and the menus are its
+  `menuconfig`. Up to 1.2.0 it was a separate `pipx install kconfiglib`, run
+  in the root of the SDK. `--defaults` writes every option at its default
+  (what `alldefconfig` writes, the configuration of the release packages) and
+  needs no terminal. When the `.config` changes, the command names each
+  option that changed and says to run `yunetas init`.
+- **`build` and `test` warn when the `.config` changed after the last
+  `init`.** `init` gives cmake the compiler and the build type of the
+  `.config`, and nothing said when a later edit left the build directories
+  with the old ones. `init` now keeps a copy of the `.config` it used in
+  `kernel/c/gobj-c/build/yunetas-init.config`, and `build` and `test` name
+  each option that differs from it. The warning starts after the first
+  `init` with this CLI.
+- **`yunetas package` makes the release configuration in its own process**,
+  with kconfiglib, byte for byte what `alldefconfig` writes. It no longer
+  needs `alldefconfig` in the PATH. Its advice to use the release
+  configuration is now `cp .config ~/yunetas.config.mine && yunetas
+  menuconfig --defaults`.
+- A missing `.config` says what makes it: `yunetas menuconfig`, or
+  `yunetas menuconfig --defaults`.
+
 ## 1.2.0 -- 10-Dec-2026
 - **`yunetas pull` updates the SDK checkout and the registered projects.** In
   each repository it runs `git pull --ff-only --recurse-submodules`, then

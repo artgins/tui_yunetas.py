@@ -22,6 +22,10 @@ dependencies = [
     # rich directly, and a dependency you import is yours to declare, not
     # something to inherit from another package's packaging decisions.
     "rich>=13.0.0",
+    # The .config of the SDK: `yunetas menuconfig` (its menus), the defaults
+    # of `yunetas menuconfig --defaults` and of `yunetas package`. Up to 1.2.0
+    # it was a separate `pipx install kconfiglib`.
+    "kconfiglib>=14.1.0",
 ]
 requires-python = ">=3.7"
 readme = "README.md"

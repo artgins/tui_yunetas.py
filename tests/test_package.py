@@ -217,7 +217,7 @@ def test_the_advice_keeps_the_copy_out_of_the_tree(tree):
     (tree["base"] / ".config").write_text(RELEASE_CONFIG + "CONFIG_DEBUG_TRACK_MEMORY=y\n")
     r = run("-y")
     text = " ".join(out(r).split())
-    assert "cp .config ~/yunetas.config.mine && alldefconfig" in text
+    assert "cp .config ~/yunetas.config.mine && yunetas menuconfig --defaults" in text
     assert "cp .config .config.mine" not in text
 
 

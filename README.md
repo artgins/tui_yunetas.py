@@ -36,7 +36,9 @@ For more details, see [doc.yuneta.io](https://doc.yuneta.io)
 
 ```shell
 yunetas pull                  # git pull --ff-only --recurse-submodules: SDK + registered projects
-yunetas init                  # create build dirs, compiler/build-type from .config (menuconfig)
+yunetas menuconfig [--defaults]
+                              # edit the .config of the SDK (kconfiglib's menus), from any directory
+yunetas init                  # create build dirs, compiler/build-type from .config
 yunetas build [-j N]          # make -jN install: SDK + registered projects
 yunetas clean                 # make clean:   SDK + registered projects
 yunetas test [-j N] [--serial] [--clean]
@@ -131,6 +133,34 @@ exits with `1` when it refused or failed a repository.
 2. `yunetas init`, when `YUNETA_VERSION` changed.
 3. `yunetas build`, when the SDK changed. When only projects changed, it is
    `yunetas build <project>...`.
+
+
+# The .config of the SDK
+
+`yunetas menuconfig` opens the menus of the `Kconfig` of the SDK on its
+`.config`, from any directory. The menus are those of kconfiglib, which is a
+dependency of the CLI since 1.3.0. Before, `menuconfig` was a separate
+`pipx install kconfiglib`, and it had to run in the root of the SDK.
+
+```shell
+yunetas menuconfig            # the menus
+yunetas menuconfig --defaults # every option at its default, as the release packages
+```
+
+`--defaults` writes what `alldefconfig` writes, and keeps the old file as
+`.config.old`. It needs no terminal. When the `.config` changes, the command
+names each option that changed and says to run `yunetas init`.
+
+`init` gives cmake the compiler and the build type of the `.config`. So a
+`.config` that changed after the last `init` leaves the build directories with
+the old configuration. `init` keeps a copy of the `.config` it used, in
+`kernel/c/gobj-c/build/yunetas-init.config`. `yunetas build` and `yunetas test`
+compare the `.config` with that copy, and when they differ they name each
+option and say to run `yunetas init`. The warning starts after the first
+`init` with CLI 1.3.0 or newer.
+
+`yunetas package` makes the release configuration in its own process with
+kconfiglib. It no longer looks for the `alldefconfig` script in the PATH.
 
 
 # A newer CLI
