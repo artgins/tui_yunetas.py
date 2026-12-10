@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+## 1.2.0 -- 10-Dec-2026
+- **`yunetas pull` updates the SDK checkout and the registered projects.** In
+  each repository it runs `git pull --ff-only --recurse-submodules`, then
+  `git submodule update --init --recursive`. Names and `--sdk-only` select
+  the repositories as for `init`, `build` and `clean`. It refuses a
+  repository, and changes nothing in it, when a tracked file has changes
+  (also in a submodule), HEAD is detached, the branch has no upstream, or a
+  submodule is ahead of its pointer. A submodule behind its pointer is
+  brought forward, which a bare `git pull` does not do. A directory that is
+  not a git checkout (the sparse SDK of a package node) is skipped. It builds
+  nothing, and ends with what to run: `./extrae.sh && ./configure-libs.sh`
+  when the external libraries are stale, `yunetas init` when
+  `YUNETA_VERSION` changed, then `yunetas build`. It exits with `1` when it
+  refused or failed a repository.
+- **A notice of a newer CLI.** At the end of a command, one line on stderr
+  says when the CLI of the SDK checkout or the last release on PyPI is newer
+  than the installed one, and what to run (`pipx upgrade yunetas`). PyPI is
+  asked at most once a day, with a timeout of 3 s, and the answer is kept in
+  `~/.yuneta/cli-version-check.json`. When PyPI does not answer, the notice
+  says nothing. `YUNETAS_NO_VERSION_CHECK=1` turns it off. `yunetas version`
+  still prints only the version on stdout, then asks PyPI and says on stderr
+  what each place has, or why PyPI did not answer.
+
 ## 1.1.2 -- 04-Dec-2026
 - **Security: the OAuth2 token of a `--node` is no longer on the command
   line of `ycommand`.** The CLI and the agent tools log in once and give the

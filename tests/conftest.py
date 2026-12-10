@@ -15,6 +15,12 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 
 
+@pytest.fixture(autouse=True)
+def no_cli_update_check(monkeypatch):
+    """No test asks PyPI: the notice at the end of a command is off."""
+    monkeypatch.setenv("YUNETAS_NO_VERSION_CHECK", "1")
+
+
 def shell_quote(text):
     return "'" + text.replace("'", "'\\''") + "'"
 

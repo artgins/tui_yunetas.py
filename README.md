@@ -35,6 +35,7 @@ For more details, see [doc.yuneta.io](https://doc.yuneta.io)
 # Commands
 
 ```shell
+yunetas pull                  # git pull --ff-only --recurse-submodules: SDK + registered projects
 yunetas init                  # create build dirs, compiler/build-type from .config (menuconfig)
 yunetas build [-j N]          # make -jN install: SDK + registered projects
 yunetas clean                 # make clean:   SDK + registered projects
@@ -51,8 +52,8 @@ yunetas package [-n|-y|-j N|--keep N]
 yunetas register-project <path>     # <path> must contain yunos/CMakeLists.txt
 yunetas unregister-project <name>
 yunetas list-projects
-yunetas init|build|clean <name>...  # only those projects (SDK skipped)
-yunetas init|build|clean --sdk-only # only the SDK
+yunetas pull|init|build|clean <name>...  # only those projects (SDK skipped)
+yunetas pull|init|build|clean --sdk-only # only the SDK
 
 # Deploy targets (registry in ~/.yuneta/nodes.json, mode 600, no credential in it)
 yunetas register-node <name> --url wss://<host>:1993 -I <issuer> -Z <client-id> -x <user>
@@ -91,6 +92,69 @@ failed binaries pass.
 it, a change to one yuno can drag in every other binary that differs by a few
 bytes, because the local SDK is newer than the node's. A role that the agent
 does not have, or that has no local build, is an error (exit 2).
+
+
+# Update the sources
+
+`yunetas pull` updates the SDK checkout and every registered project from its
+upstream. Name projects to pull only those, or give `--sdk-only`:
+
+```shell
+yunetas pull                  # the SDK and every registered project
+yunetas pull myproject        # only that project
+yunetas pull --sdk-only       # only the SDK
+```
+
+In each repository it runs `git pull --ff-only --recurse-submodules`, then
+`git submodule update --init --recursive`. The second step is the one that a
+bare `git pull` leaves undone: the pointers of the submodules move, and their
+trees stay on the old commits. A pull never merges and never uses hg.
+
+It refuses a repository, and changes nothing in it, in these cases:
+
+- A tracked file has changes, in the repository or in a submodule.
+- HEAD is detached. A node where `build-package` ran is at a tag: run
+  `git checkout main` first.
+- The branch has no upstream.
+- A submodule is ahead of the commit that the repository records. Its new
+  commits have no pointer yet, and the update moves it back. A submodule
+  that is behind is brought forward.
+
+A directory that is not a git checkout is skipped. That is the case of the
+sparse SDK of a node installed from the `.deb` or the `.rpm`. The command
+exits with `1` when it refused or failed a repository.
+
+`pull` builds nothing. At the end it says what to run, in this order:
+
+1. `./extrae.sh && ./configure-libs.sh` in `kernel/c/linux-ext-libs`, when the
+   installed external libraries are not those of `configure-libs.sh`.
+2. `yunetas init`, when `YUNETA_VERSION` changed.
+3. `yunetas build`, when the SDK changed. When only projects changed, it is
+   `yunetas build <project>...`.
+
+
+# A newer CLI
+
+At the end of a command, the CLI says on stderr when a newer `yunetas` exists:
+
+```
+yunetas 1.2.1 is on PyPI (installed 1.2.0): pipx upgrade yunetas
+```
+
+It compares the installed version with two other versions:
+
+- The version of the CLI in the SDK checkout
+  (`utils/python/tui_yunetas`). It needs no network, and it is the first to
+  change after a `yunetas pull`. When it is newer than the version on PyPI,
+  the release is not out yet, and the notice says so.
+- The last version on PyPI. The CLI asks PyPI at most once a day, with a
+  timeout of 3 s, and keeps the answer in `~/.yuneta/cli-version-check.json`.
+
+The CLI never upgrades itself. When PyPI does not answer, the notice says
+nothing, so a node with no way to the internet gets no warning on every
+command. `yunetas version` prints the installed version on stdout, as before.
+Then it asks PyPI again and says on stderr what each place has, or why it
+did not answer. Set `YUNETAS_NO_VERSION_CHECK=1` to turn the notice off.
 
 
 # The agents of this node

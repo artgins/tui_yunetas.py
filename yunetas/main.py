@@ -4,6 +4,8 @@ from rich.console import Console
 from rich.markup import escape
 from .__version__ import __version__
 from .agent_tools.common import ENV_YCOMMAND_JWT, jwt_args, obtain_jwt
+from . import cli_update_notice
+from . import git_pull
 from typing import Optional, List
 from pathlib import Path
 import fnmatch
@@ -84,6 +86,10 @@ PROJECTS_REGISTRY_PATH = os.path.join(YUNETA_USER_DIR, "projects.json")
 # come from the environment at call time; putting them in a file that exists
 # to be listed and shared is how credentials leak.
 NODES_REGISTRY_PATH = os.path.join(YUNETA_USER_DIR, "nodes.json")
+
+# When PyPI was last asked for the newest CLI, and what it said (see
+# cli_update_notice.py): PyPI is asked once a day at most.
+CLI_VERSION_CACHE_PATH = os.path.join(YUNETA_USER_DIR, cli_update_notice.CACHE_NAME)
 
 # Env vars consulted for the credentials the registry deliberately omits.
 ENV_OAUTH_PASSW = "YUNETA_OAUTH_PASSW"
@@ -335,6 +341,119 @@ def clean(
         process_build_command([project_yunos_dir(project)], ["make", "clean"])
 
     final_messages.append(f"\n[yellow]clean[/yellow] done.\n")
+    print("\n".join(final_messages))
+
+
+PULL_STATUS_TEXT = {
+    "updated": "[green]updated[/green]",
+    "up_to_date": "up to date",
+    "skipped": "[yellow]skipped[/yellow]",
+    "refused": "[red]REFUSED[/red]",
+    "failed": "[red]FAILED[/red]",
+}
+
+
+def pull_result_line(r):
+    """One line that says what the pull did to a repository."""
+    text = PULL_STATUS_TEXT.get(r["status"], r["status"])
+    if r["status"] == "updated":
+        n = r["commits"]
+        return (f"{text}: {n} commit{'' if n == 1 else 's'}, "
+                f"{r['before'][:9]}..{r['after'][:9]}")
+    if r["status"] == "up_to_date":
+        return f"{text} ({(r['before'] or '')[:9]})"
+    return f"{text}: {escape(r['reason'] or '')}"
+
+
+def pull_next_steps(results, include_sdk):
+    """What to run after the pull, in order (nothing is run by the pull)."""
+    steps = []
+    if include_sdk and sdk_has_sources():
+        detail = ext_libs_mismatch()
+        if detail:
+            ext_dir = os.path.join(YUNETAS_BASE, "kernel", "c", "linux-ext-libs")
+            steps.append(f"cd {ext_dir} && ./extrae.sh && ./configure-libs.sh"
+                         f"    # linux-ext-libs: {detail}")
+    sdk = next((r for r in results if r["project"] is None), None)
+    sdk_updated = sdk is not None and sdk["status"] == "updated"
+    if sdk_updated and "YUNETA_VERSION" in sdk["changed"]:
+        steps.append("yunetas init    # YUNETA_VERSION moved")
+    projects_updated = [
+        r["project"]["name"] for r in results
+        if r["project"] is not None and r["status"] == "updated"
+    ]
+    if sdk_updated:
+        steps.append("yunetas build")
+    elif projects_updated:
+        steps.append("yunetas build " + " ".join(projects_updated))
+    return steps
+
+
+@app.command()
+def pull(
+    projects: Optional[List[str]] = typer.Argument(
+        None, help="Pull only these registered projects (the SDK is skipped)."
+    ),
+    sdk_only: bool = typer.Option(
+        False, "--sdk-only", help="Pull only the yunetas SDK, skip registered projects."
+    ),
+):
+    """
+    Update the SDK checkout and the registered projects from their upstream:
+    git pull --ff-only --recurse-submodules, then git submodule update --init
+    --recursive. A repository with changes in tracked files, a detached HEAD,
+    a branch with no upstream or a submodule ahead of its pointer is refused
+    and left untouched. It builds nothing: it says what to run next.
+    """
+    include_sdk, selected_projects = resolve_selection(projects, sdk_only)
+
+    targets = []
+    if include_sdk:
+        targets.append(("yunetas", YUNETAS_BASE, None))
+    for project in selected_projects:
+        targets.append((project["name"], project["path"], project))
+
+    results = []
+    pulled_tops = {}
+    for label, path, project in targets:
+        print(f"[cyan]{label}[/cyan] ({path})")
+        top = git_pull.repo_top(path)
+        if top is not None and top in pulled_tops:
+            r = {
+                "name": label, "path": path, "top": top, "status": "skipped",
+                "reason": f"the same repository as {pulled_tops[top]}", "before": None,
+                "after": None, "commits": 0, "changed": [],
+            }
+        else:
+            r = git_pull.pull_repo(label, path)
+            if top is not None:
+                pulled_tops[top] = label
+        r["project"] = project
+        results.append(r)
+        print(f"    {pull_result_line(r)}")
+
+    final_messages.append("")
+    for r in results:
+        final_messages.append(f"[cyan]{r['name']}[/cyan]: {pull_result_line(r)}")
+
+    steps = pull_next_steps(results, include_sdk)
+    if steps:
+        final_messages.append("\n[yellow]Next:[/yellow]")
+        for step in steps:
+            final_messages.append(f"    {escape(step)}")
+    else:
+        final_messages.append("\nNothing new to build.")
+
+    bad = [r for r in results if r["status"] in ("refused", "failed")]
+    if bad:
+        final_messages.append(
+            f"\n[red]pull[/red]: {len(bad)} repositor{'y' if len(bad) == 1 else 'ies'} "
+            f"not pulled. Read why above.\n"
+        )
+        print("\n".join(final_messages))
+        raise typer.Exit(code=1)
+
+    final_messages.append(f"\n[yellow]pull[/yellow] done.\n")
     print("\n".join(final_messages))
 
 
@@ -2063,9 +2182,40 @@ def version_callback(value: bool):
 @app.command()
 def version():
     """
-    Print version information
+    Print the version of this CLI. Then, on stderr, the version of the CLI in
+    the SDK checkout and the last one on PyPI (asked now), and what to run when
+    one of them is newer.
     """
-    version_callback(True)
+    print(f"{__version__}")
+    err = Console(stderr=True)
+    checkout = cli_update_notice.checkout_cli_version(YUNETAS_BASE)
+    pypi, error, _ = cli_update_notice.pypi_version(CLI_VERSION_CACHE_PATH, force=True)
+    if checkout:
+        err.print(f"SDK checkout: {checkout}")
+    else:
+        err.print(f"SDK checkout: no CLI source under {escape(YUNETAS_BASE)}")
+    if error:
+        known = f"; last known {pypi}" if pypi else ""
+        err.print(f"PyPI: could not ask ({escape(error)}){known}")
+    else:
+        err.print(f"PyPI: {pypi}")
+    for line in cli_update_notice.notice_lines(__version__, checkout, pypi):
+        err.print(f"[yellow]{escape(line)}[/yellow]")
+
+
+def print_cli_update_notice():
+    """
+    The notice at the end of a command: one line on stderr when a newer CLI
+    exists, nothing otherwise -- nothing either when PyPI cannot be asked
+    (`yunetas version` says why; see cli_update_notice.py).
+    """
+    checkout = cli_update_notice.checkout_cli_version(YUNETAS_BASE)
+    pypi, _, _ = cli_update_notice.pypi_version(CLI_VERSION_CACHE_PATH)
+    lines = cli_update_notice.notice_lines(__version__, checkout, pypi)
+    if lines:
+        err = Console(stderr=True)
+        for line in lines:
+            err.print(f"[yellow]{escape(line)}[/yellow]")
 
 
 @app.callback(invoke_without_command=True)
@@ -2082,6 +2232,8 @@ def app_main(
 ):
     # Silence warning
     _ = version_
+    if ctx.invoked_subcommand not in (None, "version") and cli_update_notice.check_enabled():
+        ctx.call_on_close(print_cli_update_notice)
     if ctx.invoked_subcommand is None:
         # No subcommand was provided, so we print the help.
         typer.main.get_command(app).get_help(ctx)
@@ -2100,7 +2252,7 @@ def app_main(
 #   registered, so a new command can never silently vanish from the help.
 #--------------------------------------------------#
 EXTENDED_HELP_GROUPS = [
-    ("Build", ["init", "build", "clean", "test", "package"]),
+    ("Build", ["pull", "init", "build", "clean", "test", "package"]),
     ("Projects", ["register-project", "unregister-project", "list-projects"]),
     ("Deploy targets", ["register-node", "unregister-node", "list-nodes"]),
     ("Deploy", ["sync", "sync-binaries", "sync-configs", "upgrade-yunos", "set-start-priorities"]),
