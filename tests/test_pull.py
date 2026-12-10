@@ -15,64 +15,16 @@
 #   All Rights Reserved.
 #
 import json
-import os
-import subprocess
 
 import pytest
 from typer.testing import CliRunner
 
 import yunetas.git_pull as gp
 import yunetas.main as m
+from conftest import clone, commit, git, make_remote
 
 runner = CliRunner()
-
-
-@pytest.fixture(autouse=True)
-def isolated_git(monkeypatch, tmp_path):
-    """No config of the machine reaches git; file:// submodules are allowed."""
-    gitconfig = tmp_path / "gitconfig"
-    gitconfig.write_text("")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_AUTHOR_NAME", "test")
-    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@example.com")
-    monkeypatch.setenv("GIT_COMMITTER_NAME", "test")
-    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "test@example.com")
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", "protocol.file.allow")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "always")
-    monkeypatch.setenv("GIT_CONFIG_KEY_1", "init.defaultBranch")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_1", "main")
-
-
-def git(cwd, *args):
-    r = subprocess.run(["git", "-C", str(cwd)] + list(args), capture_output=True, text=True)
-    assert r.returncode == 0, f"git {' '.join(args)}: {r.stderr}"
-    return r.stdout.strip()
-
-
-def commit(repo, name, text):
-    (repo / name).write_text(text)
-    git(repo, "add", name)
-    git(repo, "commit", "-q", "-m", f"{name}: {text}")
-
-
-def make_remote(tmp_path, name, files):
-    """(bare remote, a clone that pushes to it) with `files` committed."""
-    remote = tmp_path / f"{name}.git"
-    git(tmp_path, "init", "-q", "--bare", str(remote))
-    seed = tmp_path / f"{name}-seed"
-    git(tmp_path, "clone", "-q", str(remote), str(seed))
-    for fname, text in files.items():
-        commit(seed, fname, text)
-    git(seed, "push", "-q", "origin", "main")
-    return remote, seed
-
-
-def clone(tmp_path, remote, name):
-    path = tmp_path / name
-    git(tmp_path, "clone", "-q", "--recurse-submodules", str(remote), str(path))
-    return path
+pytestmark = pytest.mark.usefixtures("isolated_git")
 
 
 @pytest.fixture

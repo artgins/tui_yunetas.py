@@ -35,6 +35,7 @@ For more details, see [doc.yuneta.io](https://doc.yuneta.io)
 # Commands
 
 ```shell
+yunetas clone-sdk [--main]    # the SDK repository into the sparse SDK of a package node
 yunetas pull                  # git pull --ff-only --recurse-submodules: SDK + registered projects
 yunetas menuconfig [--defaults]
                               # edit the .config of the SDK (kconfiglib's menus), from any directory
@@ -53,6 +54,7 @@ yunetas package [-n|-y|-j N|--keep N]
                               # built from scratch, then the builder of packages/ runs
 
 # External projects (registry in ~/.yuneta/projects.json, machine-local)
+yunetas clone-project <url>...      # clone into /yuneta/development/projects/<name>, then register
 yunetas register-project <path>     # <path> must contain yunos/CMakeLists.txt
 yunetas unregister-project <name>
 yunetas list-projects
@@ -96,6 +98,48 @@ failed binaries pass.
 it, a change to one yuno can drag in every other binary that differs by a few
 bytes, because the local SDK is newer than the node's. A role that the agent
 does not have, or that has no local build, is an error (exit 2).
+
+
+# The sources of a node installed from a package
+
+The `.deb` and the `.rpm` make `/yuneta/development/yunetas` for their sparse
+SDK (`outputs/`, `outputs_ext/`, `tools/`, `.config`). So `git clone` into it
+fails: the directory is not empty. `yunetas clone-sdk` puts the repository of
+the SDK into it:
+
+```shell
+yunetas clone-sdk             # the tag of the installed version
+yunetas clone-sdk --main      # origin/main, for a node that follows the development
+```
+
+It runs `git init`, adds the remote (GitHub, or `--url`), fetches the tags,
+runs `git checkout -f` of the tag (or `-B main origin/main`), and updates the
+submodules. The command reads the tag in `outputs/include/yuneta_version.h`, so the
+sources are the code that the node runs. `checkout -f` replaces the files that
+git tracks, for example `tools/`. git does not track `outputs/`, `outputs_ext/`
+and `.config`, so they stay. When a fetch fails, the command removes the `.git`
+that it made, so you can run it again.
+
+It refuses a directory that is already a git checkout (`yunetas pull` updates
+it), and one that holds files and is not the sparse SDK of a package. It builds
+nothing. It ends with what to run: `install-dependencies.sh`, the external
+libraries, `yunetas init`, `yunetas build` and `yunetas restart-agents`. Keep
+the package installed. From then on, the node builds from source, and the
+installer refuses a package over it.
+
+`yunetas clone-project` clones projects beside the SDK, in
+`/yuneta/development/projects/<name>`, with their submodules, and registers
+each one:
+
+```shell
+yunetas clone-project git@github.com:myorg/myapp.git
+yunetas clone-project <url> --name myapp2 --projects-dir /srv/projects
+```
+
+A directory that is already a clone of that url is registered as it is. A
+directory of another repository is refused. git never asks for a password, so
+give the node the credentials of a private repository first (an ssh key, or
+`gh auth setup-git`).
 
 
 # Update the sources

@@ -5,6 +5,7 @@ from rich.markup import escape
 from .__version__ import __version__
 from .agent_tools.common import ENV_YCOMMAND_JWT, jwt_args, obtain_jwt
 from . import cli_update_notice
+from . import git_clone
 from . import git_pull
 from . import sdk_config
 from typing import Optional, List
@@ -727,6 +728,137 @@ def config_diff(
     raise typer.Exit(code=1)
 
 
+CLONE_STATUS_TEXT = {
+    "cloned": "[green]cloned[/green]",
+    "present": "already cloned",
+    "skipped": "[yellow]skipped[/yellow]",
+    "refused": "[red]REFUSED[/red]",
+    "failed": "[red]FAILED[/red]",
+}
+
+
+@app.command(name="clone-sdk")
+def clone_sdk(
+    main_branch: bool = typer.Option(
+        False, "--main",
+        help="Take origin/main (a node that follows the development) instead of the tag "
+             "of the installed version."
+    ),
+    url: str = typer.Option(
+        git_clone.DEFAULT_SDK_URL, "--url", help="The repository of the SDK."
+    ),
+):
+    """
+    Put the repository of the SDK into the sparse SDK that the .deb or the
+    .rpm made (git clone fails there: the directory is not empty). It takes
+    the tag of the installed version, so the sources are the code that the
+    node runs, or origin/main with --main. outputs/, outputs_ext/ and .config
+    stay. It builds nothing and says what to run next.
+    """
+    print(f"[cyan]SDK[/cyan] ({YUNETAS_BASE})")
+    r = git_clone.clone_sdk(YUNETAS_BASE, url, main_branch)
+    text = CLONE_STATUS_TEXT.get(r["status"], r["status"])
+    if r["status"] == "cloned":
+        print(f"    {text}: {escape(url)} at {escape(r['ref'])}")
+    else:
+        print(f"    {text}: {escape(r['reason'] or '')}")
+
+    if r["status"] in ("refused", "failed"):
+        raise typer.Exit(code=1)
+    if r["status"] != "cloned":
+        return
+
+    if r["differs"]:
+        shown = r["differs"][:10]
+        more = f"\n    ... and {len(r['differs']) - 10} more" if len(r["differs"]) > 10 else ""
+        what = "the tag" if not main_branch else "origin/main"
+        print(f"[yellow]Files of the package that {what} does not have, or that differ "
+              f"(git status --short):[/yellow]")
+        for line in shown:
+            print(f"    {escape(line)}")
+        if more:
+            print(more)
+
+    # soft_wrap: the commands are copied, never cut at the width of the terminal
+    console.print(
+        "\n[yellow]Next[/yellow], as the user that owns the SDK:\n"
+        f"    cd {YUNETAS_BASE}\n"
+        "    sudo ./install-dependencies.sh\n"
+        "    source yunetas-env.sh && ./set_compiler.sh\n"
+        "    (cd kernel/c/linux-ext-libs && ./extrae.sh && ./configure-libs.sh)\n"
+        "    yunetas init && yunetas build\n"
+        "    yunetas restart-agents\n"
+        "\nKeep the package installed: it holds the systemd units, /etc/yuneta and the "
+        "limits. From now on this node builds from source, and the installer refuses a "
+        "package over it.",
+        soft_wrap=True,
+    )
+    if not main_branch:
+        print("HEAD is at the tag: 'git checkout main' before 'yunetas pull'.")
+
+
+@app.command(name="clone-project")
+def clone_project(
+    urls: List[str] = typer.Argument(..., help="The repositories of the projects."),
+    projects_dir: Optional[str] = typer.Option(
+        None, "--projects-dir",
+        help="Where they go (default: 'projects' beside the SDK, /yuneta/development/projects)."
+    ),
+    name: Optional[str] = typer.Option(
+        None, "--name", help="The name of the directory and of the registry (one url only)."
+    ),
+):
+    """
+    Clone project repositories, with their submodules, into the projects
+    directory beside the SDK, and register each one (see register-project).
+    A directory that is already a clone of that url is registered as it is.
+    It builds nothing and says what to run next.
+    """
+    if name and len(urls) != 1:
+        print("[red]Error: --name takes one url.[/red]")
+        raise typer.Exit(code=2)
+    base_dir = os.path.abspath(
+        projects_dir or os.path.join(os.path.dirname(YUNETAS_BASE.rstrip("/")), "projects")
+    )
+
+    failed = 0
+    ready = []
+    for url in urls:
+        project_name = name or git_clone.project_name_of(url)
+        dest = os.path.join(base_dir, project_name)
+        print(f"[cyan]{escape(project_name)}[/cyan] ({escape(url)} -> {dest})")
+        if not project_name or project_name in (".", ".."):
+            print(f"    [red]REFUSED[/red]: no name in the url: give --name")
+            failed += 1
+            continue
+        r = git_clone.clone_project(url, dest)
+        text = CLONE_STATUS_TEXT.get(r["status"], r["status"])
+        if r["status"] in ("refused", "failed"):
+            print(f"    {text}: {escape(r['reason'] or '')}")
+            failed += 1
+            continue
+        print(f"    {text}")
+        status, why = add_registered_project(dest, project_name)
+        if status == "refused":
+            print(f"    [red]not registered[/red]: {escape(why)}")
+            failed += 1
+            continue
+        print(f"    {'registered' if status == 'registered' else 'already registered'}")
+        ready.append(project_name)
+
+    if ready:
+        names = " ".join(ready)
+        console.print(
+            f"\n[yellow]Next[/yellow] (once the SDK is built):\n"
+            f"    yunetas init {names}\n"
+            f"    yunetas build {names}",
+            soft_wrap=True,
+        )
+    if failed:
+        print(f"\n[red]clone-project[/red]: {failed} of {len(urls)} not cloned or not registered.")
+        raise typer.Exit(code=1)
+
+
 @app.command(name="register-project")
 def register_project(
     path: str = typer.Argument(..., help="Project root directory (must contain yunos/CMakeLists.txt)."),
@@ -739,28 +871,38 @@ def register_project(
     The registry lives in ~/.yuneta/projects.json (machine-local).
     """
     abs_path = os.path.abspath(path)
-    if not os.path.isdir(abs_path):
-        print(f"[red]Error: '{abs_path}' does not exist or is not a directory.[/red]")
+    project_name = name or os.path.basename(abs_path.rstrip("/"))
+    status, why = add_registered_project(abs_path, project_name)
+    if status != "registered":
+        print(f"[red]Error: {escape(why)}[/red]")
         raise typer.Exit(code=1)
+    print(f"[green]Registered project '{project_name}' -> {abs_path}[/green]")
+
+
+def add_registered_project(abs_path, project_name):
+    """
+    Register a project. Answers ("registered", None), ("already", None) when
+    that name is registered with that path, or ("refused", why).
+    """
+    if not os.path.isdir(abs_path):
+        return "refused", f"'{abs_path}' does not exist or is not a directory."
 
     cmake_file = os.path.join(abs_path, "yunos", "CMakeLists.txt")
     if not os.path.isfile(cmake_file):
-        print(f"[red]Error: '{cmake_file}' not found: not a buildable yuneta project.[/red]")
-        raise typer.Exit(code=1)
+        return "refused", f"'{cmake_file}' not found: not a buildable yuneta project."
 
-    project_name = name or os.path.basename(abs_path.rstrip("/"))
     registered = load_registered_projects()
     for p in registered:
+        if p["name"] == project_name and p["path"] == abs_path:
+            return "already", None
         if p["name"] == project_name:
-            print(f"[red]Error: project '{project_name}' already registered -> {p['path']}[/red]")
-            raise typer.Exit(code=1)
+            return "refused", f"project '{project_name}' already registered -> {p['path']}"
         if p["path"] == abs_path:
-            print(f"[red]Error: '{abs_path}' already registered as '{p['name']}'.[/red]")
-            raise typer.Exit(code=1)
+            return "refused", f"'{abs_path}' already registered as '{p['name']}'."
 
     registered.append({"name": project_name, "path": abs_path})
     save_registered_projects(registered)
-    print(f"[green]Registered project '{project_name}' -> {abs_path}[/green]")
+    return "registered", None
 
 
 @app.command(name="unregister-project")
@@ -2515,8 +2657,8 @@ def app_main(
 #   registered, so a new command can never silently vanish from the help.
 #--------------------------------------------------#
 EXTENDED_HELP_GROUPS = [
-    ("Build", ["pull", "menuconfig", "config", "init", "build", "clean", "test", "package"]),
-    ("Projects", ["register-project", "unregister-project", "list-projects"]),
+    ("Build", ["clone-sdk", "pull", "menuconfig", "config", "init", "build", "clean", "test", "package"]),
+    ("Projects", ["clone-project", "register-project", "unregister-project", "list-projects"]),
     ("Deploy targets", ["register-node", "unregister-node", "list-nodes"]),
     ("Deploy", ["sync", "sync-binaries", "sync-configs", "upgrade-yunos", "set-start-priorities"]),
     ("This node", ["restart-agents"]),

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 1.5.0 -- 10-Dec-2026
+- **`yunetas clone-sdk` puts the repository of the SDK into the sparse SDK of
+  a package node.** The `.deb` and the `.rpm` make `/yuneta/development/yunetas`,
+  so `git clone` into it fails. The command runs `git init`, the remote, `git
+  fetch --tags`, `git checkout -f` of the tag of the installed version (read in
+  `outputs/include/yuneta_version.h`), or of `origin/main` with `--main`, and
+  updates the submodules. `outputs/`, `outputs_ext/` and `.config` stay. A
+  failed fetch removes the `.git` that it made. It refuses a directory that is
+  already a checkout, or that holds files and is not a sparse SDK. It builds
+  nothing, and says what to run next.
+- **`yunetas clone-project <url>...` clones projects beside the SDK**, in
+  `/yuneta/development/projects/<name>` (`--projects-dir`, `--name`), with
+  their submodules, and registers each one. A directory that is already a
+  clone of that url is registered as it is. A directory of another repository
+  is refused.
+- `register-project` keeps its checks and messages. They are now one function
+  that `clone-project` uses too.
+
 ## 1.4.0 -- 10-Dec-2026
 - **`yunetas config`: the `.config` of the SDK with no menus**, for scripts
   and nodes.
