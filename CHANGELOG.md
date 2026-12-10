@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 1.5.1 -- 10-Dec-2026
+- **`clone-sdk` no longer says `sudo ./install-dependencies.sh`** in its next
+  steps. The script calls `sudo` itself for dnf or apt. Run with `sudo`, it
+  installed pipx, the CLI and the docs linter for root, in `/root/.local`, and
+  not for the user that builds.
+
 ## 1.5.0 -- 10-Dec-2026
 - **`yunetas clone-sdk` puts the repository of the SDK into the sparse SDK of
   a package node.** The `.deb` and the `.rpm` make `/yuneta/development/yunetas`,

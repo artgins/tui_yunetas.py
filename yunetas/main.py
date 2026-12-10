@@ -783,7 +783,7 @@ def clone_sdk(
     console.print(
         "\n[yellow]Next[/yellow], as the user that owns the SDK:\n"
         f"    cd {YUNETAS_BASE}\n"
-        "    sudo ./install-dependencies.sh\n"
+        "    ./install-dependencies.sh    # without sudo: it calls sudo for dnf or apt\n"
         "    source yunetas-env.sh && ./set_compiler.sh\n"
         "    (cd kernel/c/linux-ext-libs && ./extrae.sh && ./configure-libs.sh)\n"
         "    yunetas init && yunetas build\n"
