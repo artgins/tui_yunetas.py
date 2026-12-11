@@ -80,9 +80,9 @@ yunetas set-start-priorities  [-n|-a|--rule P=N]  # launch tier of each yuno, by
 # every deploy command takes --node <name> (and --tunnel) to act on a registered node
 
 # This node
-yunetas restart-agents [-n|-y|--without-spare]  # restart the agents that run a
-                                # replaced binary: the main one, then the spare once
-                                # the main answers
+yunetas restart-agents [-n|-y|--without-spare]  # restart both agents (start the
+                                # ones that do not run): the main one, then the
+                                # spare once the main answers
 ```
 
 On a **runtime-only node** (installed from the `.deb`/`.rpm`: `outputs/`,
@@ -276,27 +276,54 @@ did not answer. Set `YUNETAS_NO_VERSION_CHECK=1` to turn the notice off.
 
 # The agents of this node
 
-A build from source installs `yuneta_agent` and `yuneta_agent22` straight into
-`/yuneta/agent`, while the old processes go on running the old binary.
-`yunetas build` ends with a warning when that is the case. `yunetas
-restart-agents` restarts them in the safe order:
+`yunetas restart-agents` restarts `yuneta_agent` and `yuneta_agent22`, for any
+reason (since 1.6.0):
 
-1. It keeps the running binary as `/yuneta/agent/<agent>.bak-running-<date>`,
-   because after the restart it exists nowhere else.
-2. It restarts the main agent, and checks that it runs the binary on disk and
-   answers a command.
-3. Only then does it do the same with the spare. The spare is the way into a
-   node whose main agent does not come up, so a failure leaves it alone.
+```bash
+yunetas restart-agents -n     # show the state of both agents and the plan
+yunetas restart-agents        # ask, then restart
+```
 
-When the spare does not run, the command refuses to restart the main agent:
-if the main agent does not come up, the node has no agent at all. Start the
-spare first, or give `--without-spare` to restart the main agent alone.
+There are two usual reasons:
+
+- A build from source installed new binaries in `/yuneta/agent`, while the old
+  processes go on running the old binary. `yunetas build` ends with a warning
+  when that is the case.
+- You changed the configuration of an agent (`/yuneta/agent/yuneta_agent.json`,
+  `yuneta_agent22.json`). An agent reads it only when it starts.
+
+The command does these steps, in this order:
+
+1. If the spare does not run, it starts the spare first. The spare is the way
+   into a node whose main agent does not come up.
+2. It restarts the main agent, or starts it if it does not run. Then it checks
+   that the main agent runs the binary on disk and answers a command.
+3. Only then does it restart the spare, unless step 1 started it. If step 2
+   failed, the spare stays as it is.
+
+If a build replaced the binary that runs, the command first keeps that binary
+as `/yuneta/agent/<agent>.bak-running-<date>`, because after the restart it
+exists nowhere else. An agent that runs the binary on disk gets no copy.
+
+If the spare does not start, the command does not touch the main agent. With
+no spare, a main agent that does not come up leaves the node with no agent at
+all. Give `--without-spare` to restart the main agent alone. The command then still
+exits 1, because the spare does not run.
 
 An agent in its systemd unit is restarted with `sudo -n systemctl restart`. An
-agent run by hand is restarted with `--stop` and its own command line again.
-Run the command as the user that owns the agents. It is never automatic: the
-release suite builds on a node in a worktree of its own, and an automatic
-restart would load that build into the node's agents.
+agent run by hand is restarted with `--stop` and its own command line again. An
+agent that does not run is started with `sudo -n systemctl start`, or with
+`--start` and `/yuneta/agent/<agent>.json` on a node with no unit. Run the
+command as the user that owns the agents. A start with `--start` is refused to
+root: the agent runs as the user that starts it.
+
+The command is never automatic. The release suite builds on a node in a
+worktree of its own, and an automatic restart loads that build into the agents
+of the node.
+
+Up to 1.5.1 the command restarted only the agents that ran a replaced binary,
+and said "Nothing to do" for the others. It also refused to start an agent
+that did not run.
 
 
 # The package of this machine

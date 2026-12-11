@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 1.6.0 -- 11-Dec-2026
+- **`yunetas restart-agents` restarts both agents, for any reason.** Up to
+  1.5.1 it restarted only an agent that ran a binary that a build replaced, and
+  said "Nothing to do" for the others. But the usual reason to restart an agent
+  is a changed configuration, and the command did nothing then. Now it always
+  restarts both agents, in the same order: the main agent, then the spare once
+  the main agent answers. The running binary is kept as
+  `<agent>.bak-running-<date>` only when a build replaced it.
+- **`restart-agents` starts an agent that does not run.** A main agent that
+  does not run is started, through `sudo -n systemctl start <unit>`, or with
+  `--start` on a node with no unit. Up to 1.5.1 the command exited 1.
+- **A spare that does not run is started first,** before the main agent goes
+  down, so that the node keeps a way in. Up to 1.5.1 the command refused to
+  restart the main agent until the operator started the spare.
+  `--without-spare` now means: restart the main agent although the spare does
+  not start. The command then exits 1, because the spare does not run.
+- A start with `--start` is refused to root, and to a user that does not own
+  the binary of the agent. The agent runs as the user that starts it.
+
 ## 1.5.1 -- 10-Dec-2026
 - **`clone-sdk` no longer says `sudo ./install-dependencies.sh`** in its next
   steps. The script calls `sudo` itself for dnf or apt. Run with `sudo`, it

@@ -1581,6 +1581,36 @@ def unit_main_pid(name):
         return 0
 
 
+def unit_exists(name):
+    """
+    True when systemd has the native unit `name` (the package's
+    yuneta_agent.service, yuneta_agent22.service). A unit that systemd made
+    from a SysV script (SourcePath set) does not count: that node starts its
+    agents with --start.
+    """
+    if not shutil.which("systemctl"):
+        return False
+    try:
+        res = subprocess.run(
+            ["systemctl", "show", "-p", "LoadState", "-p", "SourcePath", name],
+            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    props = dict(
+        line.split("=", 1) for line in (res.stdout or "").splitlines() if "=" in line
+    )
+    return props.get("LoadState") == "loaded" and not props.get("SourcePath")
+
+
+def agent_binary_uid(name):
+    """The owner (uid) of the agent's binary on disk, or None when it is not there."""
+    try:
+        return os.stat(os.path.join(AGENT_DIR, name)).st_uid
+    except OSError:
+        return None
+
+
 def agent_disk_version(name):
     """The version of the binary on disk ('yuneta_agent 7.27.4 <date>'), or '?'."""
     try:
@@ -1790,6 +1820,72 @@ def restart_agent(state, dry_run):
     return True
 
 
+def start_agent(state, dry_run):
+    """
+    Start an agent that does not run: through its systemd unit when the node
+    has one, else with --start and its default configuration, as this user.
+    True when it runs on the binary on disk.
+    """
+    name = state["name"]
+    if state["has_unit"]:
+        cmd = ["sudo", "-n", "systemctl", "start", name]
+        print(f"[cyan]>> {' '.join(cmd)}[/cyan]")
+        if dry_run:
+            return True
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                 timeout=AGENT_RESTART_TIMEOUT * 2)
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"[red]Error: {e}[/red]")
+            print(f"[yellow]Start it by hand: sudo systemctl start {name}[/yellow]")
+            return False
+        if res.returncode != 0:
+            print(f"[red]Error: {(res.stderr or res.stdout).strip()}[/red]")
+            print(f"[yellow]Start it by hand: sudo systemctl start {name}[/yellow]")
+            return False
+    else:
+        bin_path = os.path.join(AGENT_DIR, name)
+        start = [bin_path, f"--config-file={agent_config_file(name, None)}", "--start"]
+        print(f"[cyan]>> {' '.join(start)}[/cyan]")
+        if dry_run:
+            return True
+        try:
+            # It daemonizes itself; a session of its own keeps it off this terminal.
+            subprocess.run(start, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, start_new_session=True,
+                           env=agent_env(), timeout=AGENT_RESTART_TIMEOUT)
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"[red]Error: cannot start {name}: {e}[/red]")
+            return False
+
+    if not wait_agent_up(name, []):
+        print(f"[red]Error: {name} does not run after its start.[/red]")
+        return False
+    return True
+
+
+def report_failed_main(main_state, spare_name, spare_runs):
+    """Say what runs on the node after the main agent failed to come up."""
+    main_name = main_state["name"]
+    old_pids = {p["pid"] for p in main_state["procs"]}
+    now_pids = {p["pid"] for p in agent_processes(main_name)}
+    if spare_runs:
+        print(f"[red]{spare_name} runs, and is left as it is: it is the way into this node.[/red]")
+    elif now_pids & old_pids:
+        # systemctl failed, or it outlived --stop: it still serves, on the old binary.
+        print(f"[red]{main_name} still runs, on the binary it ran before; "
+              f"{spare_name} does not run.[/red]")
+    elif now_pids:
+        # The old one is gone and the new one never settled (a watcher
+        # relaunching a binary that falls) or never answered in time.
+        print(f"[red]{main_name} runs on the new binary but does not answer, "
+              f"and {spare_name} does not run: no agent answers on this node now. "
+              f"Look at its log on the node.[/red]")
+    else:
+        print(f"[red]{spare_name} does not run: this node has NO agent now. "
+              f"Start one of them on the node.[/red]")
+
+
 @app.command(name="restart-agents")
 def restart_agents(
     yes: bool = typer.Option(
@@ -1800,43 +1896,52 @@ def restart_agents(
     ),
     without_spare: bool = typer.Option(
         False, "--without-spare",
-        help="Restart the main agent although the spare does not run. If the "
+        help="Restart the main agent although the spare does not start. If the "
              "main agent then does not come up, the node has no agent at all.",
     ),
 ):
     """
-    Restart the agents of THIS node that run a binary a build replaced: the
-    main agent first, then, once it answers, the spare. Never both at once,
-    never the spare first: the spare is the way into a node whose main agent
-    does not come up. When the spare does not run, the main agent is not
-    restarted unless --without-spare is given.
+    Restart both agents of THIS node, whatever the reason: a build replaced
+    their binary, or their configuration changed. An agent that does not run
+    is started. The order keeps a way into the node at each step:
+
+    1. A spare that does not run is started first.
+    2. The main agent is restarted (started, if it does not run). It must run
+       the binary on disk and answer a command.
+    3. Only then is the spare restarted, unless step 1 started it.
+
+    The spare is the way into a node whose main agent does not come up, so it
+    never goes down while the main agent is in doubt. When the spare does not
+    start, the main agent is left as it is, unless --without-spare is given.
 
     An agent that runs in its systemd unit is restarted with 'sudo -n
     systemctl restart <unit>'; one run by hand, with --stop and its own
-    command line. The running binary is kept first as
+    command line. An agent that does not run is started with 'sudo -n
+    systemctl start <unit>', or with --start on a node with no unit. When a
+    build replaced the binary that runs, that binary is kept first as
     /yuneta/agent/<agent>.bak-running-<date>. Run it as the user that owns
     the agents.
     """
     states = [agent_state(name, role) for name, role in AGENTS]
     main_state, spare_state = states
+    main_name = main_state["name"]
+    spare_name = spare_state["name"]
 
     for s in states:
+        s["has_unit"] = (not s["running"]) and unit_exists(s["name"])
         if not s["running"]:
-            what = "[red]NOT RUNNING[/red]"
+            what = "[yellow]NOT RUNNING: it will be started[/yellow]"
         elif not s["readable"]:
             what = "[yellow]cannot tell (another user's process)[/yellow]"
         elif s["stale"]:
             what = f"[yellow]STALE: a restart gives {agent_disk_version(s['name'])}[/yellow]"
         else:
             what = "[green]runs the binary on disk[/green]"
-        where = "in its systemd unit" if s["in_unit"] else "outside systemd"
-        if not s["running"]:
-            where = ""
+        if s["running"]:
+            where = "in its systemd unit" if s["in_unit"] else "outside systemd"
+        else:
+            where = "has a systemd unit" if s["has_unit"] else "no systemd unit"
         print(f"  [cyan]{s['name']:<16}[/cyan] {s['role']:<6} {what}  [dim]{where}[/dim]")
-
-    if not main_state["running"]:
-        print("[red]Error: the main agent does not run. Start it first; the spare is left as it is.[/red]")
-        raise typer.Exit(code=1)
 
     # Root is no exception: an agent run by hand is started again by this
     # process, and would come back as root.
@@ -1850,69 +1955,86 @@ def restart_agents(
             print(f"[red]Error: {s['name']} belongs to '{owner}'. Run this command as '{owner}'.[/red]")
             raise typer.Exit(code=1)
 
-    to_restart = [s for s in states if s["running"] and s["stale"]]
-    if not to_restart:
-        print("[green]Every running agent runs the binary on disk. Nothing to do.[/green]")
-        return
+    # An agent with no unit is started by this process, as this user.
+    for s in states:
+        if s["running"] or s["has_unit"]:
+            continue
+        if me == 0:
+            print(f"[red]Error: {s['name']} has no systemd unit, so this command starts it, "
+                  f"and it would run as root. Run this command as the user that owns "
+                  f"the agents.[/red]")
+            raise typer.Exit(code=1)
+        owner_uid = agent_binary_uid(s["name"])
+        if owner_uid is not None and owner_uid != me:
+            try:
+                owner = pwd.getpwuid(owner_uid).pw_name
+            except KeyError:
+                owner = str(owner_uid)
+            print(f"[red]Error: {s['name']} has no systemd unit, so this command starts it "
+                  f"as this user, and its binary belongs to '{owner}'. "
+                  f"Run this command as '{owner}'.[/red]")
+            raise typer.Exit(code=1)
 
-    # Two agents is the rule: with the spare down, a main agent that does not
-    # come up leaves the node with no agent at all.
-    if main_state["stale"] and not spare_state["running"] and not without_spare:
-        print(f"[red]Error: {spare_state['name']} does not run, so it is no way into this node "
-              f"if {main_state['name']} does not come up. Start {spare_state['name']} first, "
-              f"or give --without-spare to restart {main_state['name']} alone.[/red]")
+    plan = []
+    if not spare_state["running"]:
+        plan.append(f"start {spare_name}")
+    plan.append(f"{'restart' if main_state['running'] else 'start'} {main_name}")
+    if spare_state["running"]:
+        plan.append(f"restart {spare_name}")
+    if not yes and not dry_run:
+        question = ", then ".join(plan)
+        if not typer.confirm(question[0].upper() + question[1:] + "?", default=False):
+            print("[yellow]Aborted: nothing was run.[/yellow]")
+            raise typer.Exit(code=1)
+
+    # 1. The spare first when it does not run: it is the way into the node
+    # if the main agent does not come up.
+    spare_failed = False
+    if not spare_state["running"]:
+        print(f"[cyan]== {spare_name} ==[/cyan]")
+        if not start_agent(spare_state, dry_run):
+            spare_failed = True
+            if main_state["running"] and not without_spare:
+                print(f"[red]{main_name} was NOT touched: with no spare, a main agent that "
+                      f"does not come up leaves the node with no agent at all. Give "
+                      f"--without-spare to restart {main_name} alone.[/red]")
+                raise typer.Exit(code=1)
+    spare_runs = not spare_failed
+
+    # 2. The main agent, which must answer before the spare goes down.
+    print(f"[cyan]== {main_name} ==[/cyan]")
+    if main_state["running"]:
+        if main_state["stale"] and not dry_run and not backup_running_agent(main_state):
+            print(f"[red]{main_name} was not restarted.[/red]")
+            raise typer.Exit(code=1)
+        main_ok = restart_agent(main_state, dry_run)
+    else:
+        main_ok = start_agent(main_state, dry_run)
+    if not main_ok:
+        report_failed_main(main_state, spare_name, spare_runs)
+        raise typer.Exit(code=1)
+    if not dry_run and not agent_answers():
+        if spare_runs:
+            print(f"[red]{spare_name} runs, and is left as it is: it is the way into this node.[/red]")
         raise typer.Exit(code=1)
 
-    if not yes and not dry_run:
-        names = " then ".join(s["name"] for s in to_restart)
-        if not typer.confirm(f"Restart {names}?", default=False):
-            print("[yellow]Aborted: nothing restarted.[/yellow]")
-            raise typer.Exit(code=1)
-
-    if main_state["stale"]:
-        print(f"[cyan]== {main_state['name']} ==[/cyan]")
-        if not dry_run and not backup_running_agent(main_state):
-            print("[red]Nothing restarted.[/red]")
-            raise typer.Exit(code=1)
-        if not restart_agent(main_state, dry_run):
-            old_pids = {p["pid"] for p in main_state["procs"]}
-            now_pids = {p["pid"] for p in agent_processes(main_state["name"])}
-            if spare_state["running"]:
-                print(f"[red]{spare_state['name']} was NOT touched: it is the way into this node.[/red]")
-            elif now_pids & old_pids:
-                # systemctl failed, or it outlived --stop: it still serves, on the old binary.
-                print(f"[red]{main_state['name']} still runs, on the binary it ran before; "
-                      f"{spare_state['name']} does not run.[/red]")
-            elif now_pids:
-                # The old one is gone and the new one never settled (a watcher
-                # relaunching a binary that falls) or never answered in time.
-                print(f"[red]{main_state['name']} runs on the new binary but does not answer, "
-                      f"and {spare_state['name']} does not run: no agent answers on this node now. "
-                      f"Look at its log on the node.[/red]")
-            else:
-                print(f"[red]{spare_state['name']} does not run: this node has NO agent now. "
-                      f"Start one of them on the node.[/red]")
-            raise typer.Exit(code=1)
-
-    if spare_state["running"] and spare_state["stale"]:
-        # Whether restarted or not, the main agent must answer before the
-        # spare goes down.
-        if not dry_run and not agent_answers():
-            print(f"[red]{spare_state['name']} was NOT touched: it is the way into this node.[/red]")
-            raise typer.Exit(code=1)
-        print(f"[cyan]== {spare_state['name']} ==[/cyan]")
-        if not dry_run and not backup_running_agent(spare_state):
-            print("[red]The spare was not restarted.[/red]")
+    # 3. The spare, unless step 1 started it.
+    if spare_state["running"]:
+        print(f"[cyan]== {spare_name} ==[/cyan]")
+        if spare_state["stale"] and not dry_run and not backup_running_agent(spare_state):
+            print(f"[red]{spare_name} was not restarted.[/red]")
             raise typer.Exit(code=1)
         if not restart_agent(spare_state, dry_run):
             raise typer.Exit(code=1)
-    elif main_state["stale"] and not dry_run and not agent_answers():
-        raise typer.Exit(code=1)
 
     if dry_run:
         print("[yellow]restart-agents dry-run: nothing was run.[/yellow]")
         return
-    print("[green]restart-agents done: the agents run the binaries on disk.[/green]")
+    if spare_failed:
+        print(f"[red]{main_name} runs the binary on disk, but {spare_name} did not start "
+              f"(see above).[/red]")
+        raise typer.Exit(code=1)
+    print("[green]restart-agents done: both agents run the binaries on disk.[/green]")
 
 
 # The first SDK whose suite passes at once (ctest -j). 7.26.1 declares what

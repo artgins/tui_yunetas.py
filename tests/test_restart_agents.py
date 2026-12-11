@@ -1,13 +1,16 @@
 #
 #   test_restart_agents.py
 #
-#   `yunetas restart-agents`: the main agent first, the spare only once the
-#   main one answers, never the spare when the main one fails; an agent in its
-#   systemd unit through `sudo -n systemctl restart`, one run by hand with
-#   --stop and its own command line; nothing for another user's agents.
+#   `yunetas restart-agents`: both agents, whatever the reason, the main agent
+#   first, the spare only once the main one answers, never the spare when the
+#   main one fails; an agent that does not run is started, and a spare that
+#   does not run is started first; an agent in its systemd unit through
+#   `sudo -n systemctl restart`, one run by hand with --stop and its own
+#   command line; nothing for another user's agents.
 #   No process is touched: the state and every action are fakes.
 #
 import os
+import types
 
 import pytest
 from typer.testing import CliRunner
@@ -40,6 +43,7 @@ def fake(monkeypatch):
     states = {}
     answers = {"main": True}
     restart_ok = {}
+    start_ok = {}
 
     monkeypatch.setattr(m, "agent_state", lambda name, role: states[name])
     monkeypatch.setattr(m, "agent_disk_version", lambda name: "7.99.0")
@@ -53,24 +57,35 @@ def fake(monkeypatch):
         log.append(("answers",))
         return answers["main"]
 
+    def start_agent(s, dry_run):
+        log.append(("start", s["name"], "unit" if s["has_unit"] else "hand", dry_run))
+        return start_ok.get(s["name"], True)
+
     monkeypatch.setattr(m, "restart_agent", restart_agent)
+    monkeypatch.setattr(m, "start_agent", start_agent)
     monkeypatch.setattr(m, "agent_answers", agent_answers)
+    monkeypatch.setattr(m, "unit_exists", lambda name: False)
+    monkeypatch.setattr(m, "agent_binary_uid", lambda name: ME)
     # After a failed restart the command looks again: by default no agent runs.
     monkeypatch.setattr(m, "agent_processes", lambda name: [])
-    return log, states, answers, restart_ok
+    return types.SimpleNamespace(log=log, states=states, answers=answers,
+                                 restart_ok=restart_ok, start_ok=start_ok)
 
 
 def run(*args):
     return runner.invoke(m.app, ["restart-agents", "-y"] + list(args))
 
 
+def both(fake, main=None, spare=None):
+    fake.states["yuneta_agent"] = state("yuneta_agent", "main", **(main or {}))
+    fake.states["yuneta_agent22"] = state("yuneta_agent22", "spare", **(spare or {}))
+
+
 def test_main_first_then_the_spare(fake):
-    log, states, _, _ = fake
-    states["yuneta_agent"] = state("yuneta_agent", "main")
-    states["yuneta_agent22"] = state("yuneta_agent22", "spare")
+    both(fake)
     r = run()
     assert r.exit_code == 0, r.output
-    assert log == [
+    assert fake.log == [
         ("backup", "yuneta_agent"),
         ("restart", "yuneta_agent", "hand", False),
         ("answers",),
@@ -79,93 +94,115 @@ def test_main_first_then_the_spare(fake):
     ]
 
 
+def test_agents_on_the_binary_on_disk_are_restarted_too(fake):
+    # A changed configuration is the usual reason. The binary that runs is
+    # the one on disk, so there is nothing to keep.
+    both(fake, main={"stale": False, "in_unit": True}, spare={"stale": False, "in_unit": True})
+    r = run()
+    assert r.exit_code == 0, r.output
+    assert "Nothing to do" not in r.output
+    assert fake.log == [
+        ("restart", "yuneta_agent", "unit", False),
+        ("answers",),
+        ("restart", "yuneta_agent22", "unit", False),
+    ]
+
+
 def test_a_failed_main_leaves_the_spare_alone(fake):
-    log, states, _, restart_ok = fake
-    states["yuneta_agent"] = state("yuneta_agent", "main")
-    states["yuneta_agent22"] = state("yuneta_agent22", "spare")
-    restart_ok["yuneta_agent"] = False
+    both(fake)
+    fake.restart_ok["yuneta_agent"] = False
     r = run()
     assert r.exit_code == 1
-    assert ("restart", "yuneta_agent22", "hand", False) not in log
-    assert "was NOT touched" in r.output
+    assert ("restart", "yuneta_agent22", "hand", False) not in fake.log
+    assert "it is the way into this node" in r.output
 
 
 def test_a_silent_main_leaves_the_spare_alone(fake):
-    log, states, answers, _ = fake
-    states["yuneta_agent"] = state("yuneta_agent", "main", stale=False)
-    states["yuneta_agent22"] = state("yuneta_agent22", "spare")
-    answers["main"] = False
+    both(fake, main={"stale": False})
+    fake.answers["main"] = False
     r = run()
     assert r.exit_code == 1
-    assert log == [("answers",)]
+    assert fake.log == [("restart", "yuneta_agent", "hand", False), ("answers",)]
+    assert "it is the way into this node" in r.output
 
 
-def test_only_the_spare_when_the_main_is_current(fake):
-    log, states, _, _ = fake
-    states["yuneta_agent"] = state("yuneta_agent", "main", stale=False)
-    states["yuneta_agent22"] = state("yuneta_agent22", "spare", in_unit=True)
+def test_a_main_that_does_not_run_is_started_then_the_spare_restarted(fake):
+    both(fake, main={"running": False}, spare={"stale": False})
     r = run()
     assert r.exit_code == 0, r.output
-    assert log == [("answers",), ("backup", "yuneta_agent22"), ("restart", "yuneta_agent22", "unit", False)]
+    assert fake.log == [
+        ("start", "yuneta_agent", "hand", False),
+        ("answers",),
+        ("restart", "yuneta_agent22", "hand", False),
+    ]
 
 
-def test_nothing_stale_does_nothing(fake):
-    log, states, _, _ = fake
-    states["yuneta_agent"] = state("yuneta_agent", "main", stale=False)
-    states["yuneta_agent22"] = state("yuneta_agent22", "spare", stale=False)
+def test_a_spare_that_does_not_run_is_started_first(fake, monkeypatch):
+    both(fake, spare={"running": False})
+    monkeypatch.setattr(m, "unit_exists", lambda name: True)
     r = run()
     assert r.exit_code == 0, r.output
-    assert "Nothing to do" in r.output
-    assert log == []
-
-
-def test_main_not_running_is_an_error(fake):
-    log, states, _, _ = fake
-    states["yuneta_agent"] = state("yuneta_agent", "main", running=False)
-    states["yuneta_agent22"] = state("yuneta_agent22", "spare")
-    r = run()
-    assert r.exit_code == 1
-    assert log == []
-
-
-def test_spare_not_running_refuses_to_restart_the_main(fake):
-    log, states, _, _ = fake
-    states["yuneta_agent"] = state("yuneta_agent", "main")
-    states["yuneta_agent22"] = state("yuneta_agent22", "spare", running=False)
-    r = run()
-    assert r.exit_code == 1
-    assert "--without-spare" in r.output
-    assert log == []
-
-
-def test_spare_not_running_refuses_the_dry_run_too(fake):
-    log, states, _, _ = fake
-    states["yuneta_agent"] = state("yuneta_agent", "main")
-    states["yuneta_agent22"] = state("yuneta_agent22", "spare", running=False)
-    r = runner.invoke(m.app, ["restart-agents", "-n"])
-    assert r.exit_code == 1
-    assert "--without-spare" in r.output
-    assert log == []
-
-
-def test_without_spare_restarts_the_main_alone(fake):
-    log, states, _, _ = fake
-    states["yuneta_agent"] = state("yuneta_agent", "main")
-    states["yuneta_agent22"] = state("yuneta_agent22", "spare", running=False)
-    r = run("--without-spare")
-    assert r.exit_code == 0, r.output
-    assert log == [
+    # Started once, before the main agent goes down; not restarted after it.
+    assert fake.log == [
+        ("start", "yuneta_agent22", "unit", False),
         ("backup", "yuneta_agent"),
         ("restart", "yuneta_agent", "hand", False),
         ("answers",),
     ]
 
 
+def test_neither_runs_both_are_started(fake):
+    both(fake, main={"running": False}, spare={"running": False})
+    r = run()
+    assert r.exit_code == 0, r.output
+    assert fake.log == [
+        ("start", "yuneta_agent22", "hand", False),
+        ("start", "yuneta_agent", "hand", False),
+        ("answers",),
+    ]
+
+
+def test_a_spare_that_does_not_start_leaves_the_main_alone(fake):
+    both(fake, spare={"running": False})
+    fake.start_ok["yuneta_agent22"] = False
+    r = run()
+    assert r.exit_code == 1
+    assert "--without-spare" in r.output
+    assert fake.log == [("start", "yuneta_agent22", "hand", False)]
+
+
+def test_without_spare_restarts_the_main_alone(fake):
+    both(fake, spare={"running": False})
+    fake.start_ok["yuneta_agent22"] = False
+    r = run("--without-spare")
+    # The main agent is restarted, but the node is still without its spare.
+    assert r.exit_code == 1
+    assert fake.log == [
+        ("start", "yuneta_agent22", "hand", False),
+        ("backup", "yuneta_agent"),
+        ("restart", "yuneta_agent", "hand", False),
+        ("answers",),
+    ]
+    assert "yuneta_agent22 did not start" in r.output
+
+
+def test_a_main_that_does_not_run_is_started_although_the_spare_does_not_start(fake):
+    # No agent runs: starting the main agent cannot leave the node worse.
+    both(fake, main={"running": False}, spare={"running": False})
+    fake.start_ok["yuneta_agent22"] = False
+    r = run()
+    assert r.exit_code == 1
+    assert fake.log == [
+        ("start", "yuneta_agent22", "hand", False),
+        ("start", "yuneta_agent", "hand", False),
+        ("answers",),
+    ]
+
+
 def test_a_failed_main_without_spare_never_calls_the_spare_a_way_in(fake):
-    log, states, _, restart_ok = fake
-    states["yuneta_agent"] = state("yuneta_agent", "main")
-    states["yuneta_agent22"] = state("yuneta_agent22", "spare", running=False)
-    restart_ok["yuneta_agent"] = False
+    both(fake, spare={"running": False})
+    fake.start_ok["yuneta_agent22"] = False
+    fake.restart_ok["yuneta_agent"] = False
     r = run("--without-spare")
     assert r.exit_code == 1
     assert "the way into this node" not in r.output
@@ -174,10 +211,9 @@ def test_a_failed_main_without_spare_never_calls_the_spare_a_way_in(fake):
 
 def test_a_failed_main_that_still_runs_is_not_called_gone(fake, monkeypatch):
     # systemctl failed, or the agent outlived --stop: the main agent still serves.
-    log, states, _, restart_ok = fake
-    states["yuneta_agent"] = state("yuneta_agent", "main")
-    states["yuneta_agent22"] = state("yuneta_agent22", "spare", running=False)
-    restart_ok["yuneta_agent"] = False
+    both(fake, spare={"running": False})
+    fake.start_ok["yuneta_agent22"] = False
+    fake.restart_ok["yuneta_agent"] = False
     monkeypatch.setattr(m, "agent_processes",
                         lambda name: [{"pid": 100}] if name == "yuneta_agent" else [])
     r = run("--without-spare")
@@ -189,10 +225,9 @@ def test_a_failed_main_that_still_runs_is_not_called_gone(fake, monkeypatch):
 def test_a_failed_main_that_came_up_new_is_not_called_the_old_one(fake, monkeypatch):
     # The old pids are gone and a NEW agent runs but never answered or settled:
     # the old binary does not serve, and nothing answers on the node.
-    log, states, _, restart_ok = fake
-    states["yuneta_agent"] = state("yuneta_agent", "main")
-    states["yuneta_agent22"] = state("yuneta_agent22", "spare", running=False)
-    restart_ok["yuneta_agent"] = False
+    both(fake, spare={"running": False})
+    fake.start_ok["yuneta_agent22"] = False
+    fake.restart_ok["yuneta_agent"] = False
     monkeypatch.setattr(m, "agent_processes",
                         lambda name: [{"pid": 300}] if name == "yuneta_agent" else [])
     r = run("--without-spare")
@@ -212,23 +247,66 @@ def test_a_cmdline_that_is_not_utf8_is_read_and_kept(tmp_path):
 
 
 def test_another_users_agents_are_refused(fake):
-    log, states, _, _ = fake
-    states["yuneta_agent"] = state("yuneta_agent", "main", uid=ME + 1, readable=False)
-    states["yuneta_agent22"] = state("yuneta_agent22", "spare")
+    both(fake, main={"uid": ME + 1, "readable": False})
     r = run()
     assert r.exit_code == 1
     assert "Run this command as" in r.output
-    assert log == []
+    assert fake.log == []
+
+
+def test_a_start_by_hand_as_root_is_refused(fake, monkeypatch):
+    both(fake, main={"running": False}, spare={"running": False})
+    monkeypatch.setattr(m.os, "geteuid", lambda: 0)
+    r = run()
+    assert r.exit_code == 1
+    assert "as root" in r.output
+    assert fake.log == []
+
+
+def test_a_start_by_hand_as_another_user_is_refused(fake, monkeypatch):
+    both(fake, spare={"running": False})
+    monkeypatch.setattr(m, "agent_binary_uid", lambda name: ME + 1)
+    r = run()
+    assert r.exit_code == 1
+    assert "Run this command as" in r.output
+    assert fake.log == []
+
+
+def test_a_start_in_the_unit_as_root_is_not_refused(fake, monkeypatch):
+    # The unit runs it as its own user.
+    both(fake, main={"running": False}, spare={"running": False})
+    monkeypatch.setattr(m, "unit_exists", lambda name: True)
+    monkeypatch.setattr(m.os, "geteuid", lambda: 0)
+    r = run()
+    assert r.exit_code == 0, r.output
+    assert [e[:3] for e in fake.log if e[0] == "start"] == [
+        ("start", "yuneta_agent22", "unit"),
+        ("start", "yuneta_agent", "unit"),
+    ]
+
+
+def test_the_question_names_the_plan(fake):
+    both(fake, spare={"running": False})
+    r = runner.invoke(m.app, ["restart-agents"], input="n\n")
+    assert r.exit_code == 1
+    assert "Start yuneta_agent22, then restart yuneta_agent?" in r.output
+    assert fake.log == []
 
 
 def test_dry_run_runs_nothing(fake):
-    log, states, _, _ = fake
-    states["yuneta_agent"] = state("yuneta_agent", "main")
-    states["yuneta_agent22"] = state("yuneta_agent22", "spare")
+    both(fake)
     r = runner.invoke(m.app, ["restart-agents", "-n"])
     assert r.exit_code == 0, r.output
-    assert all(entry[0] == "restart" and entry[3] is True for entry in log)
+    assert fake.log and all(entry[0] == "restart" and entry[3] is True for entry in fake.log)
     assert "dry-run" in r.output
+
+
+def test_dry_run_with_a_spare_that_does_not_run_runs_nothing(fake):
+    both(fake, spare={"running": False})
+    r = runner.invoke(m.app, ["restart-agents", "-n"])
+    assert r.exit_code == 0, r.output
+    assert [e[:2] for e in fake.log] == [("start", "yuneta_agent22"), ("restart", "yuneta_agent")]
+    assert all(entry[3] is True for entry in fake.log)
 
 
 #
@@ -294,3 +372,91 @@ def test_restart_by_hand_does_not_hand_the_credentials_to_the_agent(monkeypatch)
         assert "YUNETA_OAUTH_CLIENT_SECRET" not in env
         assert "YUNETA_OAUTH_JWT" not in env
         assert env.get("KEEP_ME") == "k"
+
+
+#
+#   The two ways start_agent() starts, with subprocess faked
+#
+def stopped(name, has_unit):
+    s = state(name, "main", running=False)
+    s["has_unit"] = has_unit
+    return s
+
+
+def test_start_in_the_unit_uses_systemctl(monkeypatch):
+    calls = []
+    monkeypatch.setattr(m.subprocess, "run", lambda cmd, **k: calls.append(cmd) or
+                        m.subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(m, "wait_agent_up", lambda name, old: True)
+    assert m.start_agent(stopped("yuneta_agent", True), False)
+    assert calls == [["sudo", "-n", "systemctl", "start", "yuneta_agent"]]
+
+
+def test_a_failed_systemctl_start_is_said(monkeypatch, capsys):
+    monkeypatch.setattr(m.subprocess, "run", lambda cmd, **k:
+                        m.subprocess.CompletedProcess(cmd, 1, "", "sudo: a password is required"))
+    monkeypatch.setattr(m, "wait_agent_up", lambda name, old: pytest.fail("no wait"))
+    assert not m.start_agent(stopped("yuneta_agent22", True), False)
+    out = capsys.readouterr().out
+    assert "a password is required" in out
+    assert "sudo systemctl start yuneta_agent22" in out
+
+
+def test_start_by_hand_with_its_default_configuration_and_no_credentials(monkeypatch):
+    calls = []
+    monkeypatch.setenv("YUNETA_OAUTH_PASSW", "p")
+    monkeypatch.setenv("KEEP_ME", "k")
+    monkeypatch.setattr(m.subprocess, "run", lambda cmd, **k: calls.append((cmd, k)) or
+                        m.subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(m, "wait_agent_up", lambda name, old: True)
+    assert m.start_agent(stopped("yuneta_agent22", False), False)
+    assert len(calls) == 1
+    cmd, k = calls[0]
+    assert cmd == ["/yuneta/agent/yuneta_agent22",
+                   "--config-file=/yuneta/agent/yuneta_agent22.json", "--start"]
+    assert k["start_new_session"] is True
+    assert "YUNETA_OAUTH_PASSW" not in k["env"]
+    assert k["env"].get("KEEP_ME") == "k"
+
+
+def test_a_start_by_hand_of_a_missing_binary_is_said(monkeypatch, capsys):
+    def fail(cmd, **k):
+        raise FileNotFoundError(2, "No such file or directory", cmd[0])
+    monkeypatch.setattr(m.subprocess, "run", fail)
+    monkeypatch.setattr(m, "wait_agent_up", lambda name, old: pytest.fail("no wait"))
+    assert not m.start_agent(stopped("yuneta_agent22", False), False)
+    assert "cannot start yuneta_agent22" in capsys.readouterr().out
+
+
+def test_an_agent_that_does_not_stay_up_is_a_failed_start(monkeypatch):
+    monkeypatch.setattr(m.subprocess, "run", lambda cmd, **k:
+                        m.subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(m, "wait_agent_up", lambda name, old: False)
+    assert not m.start_agent(stopped("yuneta_agent", True), False)
+
+
+def test_dry_run_start_runs_nothing(monkeypatch):
+    monkeypatch.setattr(m.subprocess, "run", lambda cmd, **k: pytest.fail("ran"))
+    assert m.start_agent(stopped("yuneta_agent", True), True)
+    assert m.start_agent(stopped("yuneta_agent", False), True)
+
+
+#
+#   unit_exists(): a native unit, not one made from the SysV script
+#
+@pytest.mark.parametrize("stdout, expected", [
+    ("LoadState=loaded\nSourcePath=\n", True),
+    ("LoadState=not-found\nSourcePath=\n", False),
+    ("LoadState=loaded\nSourcePath=/etc/init.d/yuneta_agent\n", False),
+    ("", False),
+])
+def test_unit_exists(monkeypatch, stdout, expected):
+    monkeypatch.setattr(m.shutil, "which", lambda name: "/usr/bin/systemctl")
+    monkeypatch.setattr(m.subprocess, "run", lambda cmd, **k:
+                        m.subprocess.CompletedProcess(cmd, 0, stdout, ""))
+    assert m.unit_exists("yuneta_agent") is expected
+
+
+def test_no_systemctl_no_unit(monkeypatch):
+    monkeypatch.setattr(m.shutil, "which", lambda name: None)
+    assert m.unit_exists("yuneta_agent") is False
