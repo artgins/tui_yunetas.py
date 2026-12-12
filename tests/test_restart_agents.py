@@ -460,3 +460,70 @@ def test_unit_exists(monkeypatch, stdout, expected):
 def test_no_systemctl_no_unit(monkeypatch):
     monkeypatch.setattr(m.shutil, "which", lambda name: None)
     assert m.unit_exists("yuneta_agent") is False
+
+
+#
+#   backup_running_agent(): ONE copy per agent in /yuneta/agent/backups/,
+#   named as its role and replaced at each restart; none on a development
+#   machine (the mark of agent22's json). The binary copied is the one of a
+#   real process: this test's own.
+#
+@pytest.fixture
+def agent_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(m, "AGENT_BACKUP_DIR", str(tmp_path / "backups"))
+    monkeypatch.setattr(m, "AGENT22_JSON", str(tmp_path / "yuneta_agent22.json"))
+    return tmp_path
+
+
+def write_agent22_json(agent_dir, global_section):
+    (agent_dir / "yuneta_agent22.json").write_text(
+        m.json.dumps({"global": global_section}), encoding="utf-8")
+
+
+def running_state(name):
+    return {"name": name, "watcher": {"pid": os.getpid()}}
+
+
+def test_backup_one_copy_replaced(agent_dir):
+    write_agent22_json(agent_dir, {"authz.master": False})
+    assert m.backup_running_agent(running_state("yuneta_agent")) is True
+    copy = agent_dir / "backups" / "yuneta_agent"
+    assert copy.is_file() and os.access(copy, os.X_OK)
+    copy.write_bytes(b"older")
+    assert m.backup_running_agent(running_state("yuneta_agent")) is True
+    assert copy.read_bytes() != b"older"
+    assert sorted(p.name for p in (agent_dir / "backups").iterdir()) == ["yuneta_agent"]
+
+
+@pytest.mark.parametrize("key, value", [
+    ("Agent22.development_machine", True),
+    ("agent22.development_machine", True),
+    ("Agent22.development_machine", 1),
+    ("Agent22.development_machine", "yes"),
+])
+def test_development_machine_keeps_no_copy(agent_dir, key, value):
+    write_agent22_json(agent_dir, {key: value})
+    assert m.is_development_machine() is True
+    assert m.backup_running_agent(running_state("yuneta_agent22")) is True
+    assert not (agent_dir / "backups").exists()
+
+
+@pytest.mark.parametrize("content", [
+    None,                                                   # no json
+    "{not json",                                            # unreadable
+    '{"global": {"Agent22.development_machine": false}}',
+    '{"global": {"Agent22.development_machine": "no"}}',
+    '{"global": []}',
+])
+def test_no_mark_keeps_the_copy(agent_dir, content):
+    if content is not None:
+        (agent_dir / "yuneta_agent22.json").write_text(content, encoding="utf-8")
+    assert m.is_development_machine() is False
+    assert m.backup_running_agent(running_state("yuneta_agent")) is True
+    assert (agent_dir / "backups" / "yuneta_agent").is_file()
+
+
+def test_backup_that_cannot_be_made(agent_dir):
+    write_agent22_json(agent_dir, {})
+    (agent_dir / "backups").write_text("a file where the directory goes")
+    assert m.backup_running_agent(running_state("yuneta_agent")) is False

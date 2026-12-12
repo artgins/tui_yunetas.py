@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 1.6.2 -- 12-Dec-2026
+- **`restart-agents` keeps one copy of an agent, in
+  `/yuneta/agent/backups/`.** Up to 1.6.1 it kept the binary that ran as
+  `/yuneta/agent/<agent>.bak-running-<date>`, beside the agents, one more at
+  each restart. Now it keeps `/yuneta/agent/backups/<agent>`, and the next
+  restart replaces it. A development machine
+  (`"Agent22.development_machine": true` in the json of agent22) keeps no
+  copy.
+
 ## 1.6.1 -- 12-Dec-2026
 - **The help of `yunetas` lists the commands in panels with titles:** Build,
   Sources, Configuration of the SDK, Projects, Nodes, Deploy and About. Each

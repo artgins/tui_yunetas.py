@@ -1543,6 +1543,8 @@ def _create_new_yuno_rows(ycommand, url, dry_run, to_create, registered):
 #   automatic restart would load that build into the node's agents.
 #--------------------------------------------------#
 AGENT_DIR = "/yuneta/agent"
+AGENT_BACKUP_DIR = os.path.join(AGENT_DIR, "backups")
+AGENT22_JSON = os.path.join(AGENT_DIR, "yuneta_agent22.json")
 AGENTS = [("yuneta_agent", "main"), ("yuneta_agent22", "spare")]
 AGENT_RESTART_TIMEOUT = 60      # seconds, for each wait of a restart
 
@@ -1732,21 +1734,62 @@ def report_stale_agents():
         )
 
 
+def is_development_machine():
+    """
+    The mark of agent22's json, "Agent22.development_machine": true (the
+    key in any case, as the agent reads it). A development machine keeps
+    no copy of its agents. A json that cannot be read carries no mark: the
+    copy is kept.
+    """
+    try:
+        with open(AGENT22_JSON, encoding="utf-8") as f:
+            config = json.load(f)
+    except (OSError, ValueError):
+        return False
+    glob_section = config.get("global") if isinstance(config, dict) else None
+    if not isinstance(glob_section, dict):
+        return False
+    for key, value in glob_section.items():
+        if key.lower() != "agent22.development_machine":
+            continue
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, int):
+            return value != 0
+        if isinstance(value, str):
+            return value.strip().lower() in ("true", "yes", "on", "1")
+        return False
+    return False
+
+
 def backup_running_agent(state):
     """
     Keep the binary the agent runs: once it is restarted, the old binary
-    exists nowhere else (the build unlinked it). Returns the path, or None.
+    exists nowhere else (the build unlinked it). ONE copy per agent,
+    /yuneta/agent/backups/<agent>, replaced at each restart: it keeps the
+    name of its role, the only name a yuno runs under. A development
+    machine keeps none. False when the copy cannot be made.
     """
     name = state["name"]
-    dest = os.path.join(AGENT_DIR, f"{name}.bak-running-{datetime.now():%Y%m%d_%H%M%S}")
+    if is_development_machine():
+        print(f"[dim]   no copy of the running {name}: a development machine[/dim]")
+        return True
+    dest = os.path.join(AGENT_BACKUP_DIR, name)
+    staged = dest + ".new"
     try:
-        shutil.copyfile(f"/proc/{state['watcher']['pid']}/exe", dest)
-        os.chmod(dest, 0o755)
+        os.makedirs(AGENT_BACKUP_DIR, exist_ok=True)
+        shutil.copyfile(f"/proc/{state['watcher']['pid']}/exe", staged)
+        os.chmod(staged, 0o755)
+        os.replace(staged, dest)
     except OSError as e:
         print(f"[red]Error: cannot keep the running {name} as {dest}: {e}[/red]")
-        return None
+        try:
+            os.unlink(staged)
+        except OSError:
+            pass    # the failure is said above; a staged file may not exist
+        return False
     print(f"[dim]   kept the running binary as {dest}[/dim]")
-    return dest
+    return True
 
 
 def wait_agent_gone(name, old_pids):
@@ -1967,8 +2010,9 @@ def restart_agents(
     command line. An agent that does not run is started with 'sudo -n
     systemctl start <unit>', or with --start on a node with no unit. When a
     build replaced the binary that runs, that binary is kept first as
-    /yuneta/agent/<agent>.bak-running-<date>. Run it as the user that owns
-    the agents.
+    /yuneta/agent/backups/<agent>, one copy that the next restart replaces;
+    a development machine ("Agent22.development_machine" in agent22's json)
+    keeps none. Run it as the user that owns the agents.
     """
     states = [agent_state(name, role) for name, role in AGENTS]
     main_state, spare_state = states
