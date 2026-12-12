@@ -3005,7 +3005,7 @@ def copy_built_package_to_store(path, name, sha256):
     when it is there, or when this is a development machine (no copy)."""
     if is_development_machine():
         print(f"[yellow]No copy in the store {STORE_DIR}: this is a development machine "
-              f"(Agent22.development_machine).[/yellow]")
+              f"(the mark development-machine, 'yunetas node-marks show').[/yellow]")
         return True
     if put_package_in_store(path, name, sha256) is None:
         return False
@@ -3072,14 +3072,15 @@ def install_stored_package(
     A path to a .deb or .rpm is put in the store first, under its own name
     (the store then removes the packages that are neither it nor the version
     installed). On a node that builds from source the package is refused, as
-    its preinst refuses it, unless /etc/yuneta/allow-package-over-source is
-    there. Run it as the user that owns the agents.
+    its preinst refuses it, unless the node has the mark
+    allow-package-over-source ('yunetas node-marks'). Run it as the user that
+    owns the agents.
     """
     if node_builds_from_source() and not os.path.exists(ALLOW_PACKAGE_OVER_SOURCE):
         print(f"[red]Error: this node builds from source ({SOURCE_NODE_DIR} has kernel/ and "
               f".git): the package's preinst refuses it. Its agents are upgraded with a build "
-              f"and 'yunetas restart-agents'. To take the package anyway, see "
-              f"{ALLOW_PACKAGE_OVER_SOURCE} in the installation guide.[/red]")
+              f"and 'yunetas restart-agents'. To take the package anyway (and rebuild "
+              f"everything after it): yunetas node-marks set allow-package-over-source[/red]")
         raise typer.Exit(code=1)
     if os.geteuid() == 0:
         print("[red]Error: run it as the user that owns the agents, not as root: the data "
@@ -3169,6 +3170,225 @@ def install_stored_package(
           f"main agent, and then agent22.")
     print(f"  Follow it:   sudo journalctl -u {unit} -f")
     print("  Its result:  cat /var/lib/yuneta/install-package/result")
+
+
+#
+#   The marks of this node
+#
+#   A mark changes what the packages, the agents and this CLI do on one
+#   node, and it is set by hand. 'yunetas node-marks show' says each one,
+#   its state, where it lives and what it changes; 'set' and 'reset' put it
+#   and take it away. A new mark goes in NODE_MARKS.
+#
+node_marks_app = typer.Typer(
+    help="The marks of this node: show them, set one, reset one. A mark changes what the "
+         "packages, the agents and this CLI do on this node.",
+    no_args_is_help=True,
+)
+app.add_typer(
+    node_marks_app, name="node-marks", rich_help_panel=PANEL_DEPLOY,
+    short_help="Show, set and reset the marks of this node (allow-package-over-source, "
+               "development-machine).",
+)
+DEVELOPMENT_MACHINE_KEY = "Agent22.development_machine"
+
+
+def allow_over_source_is_set():
+    return os.path.exists(ALLOW_PACKAGE_OVER_SOURCE)
+
+
+def set_allow_over_source():
+    """Write the mark as root (sudo -n), with what it means inside. True when done (said)."""
+    user = pwd.getpwuid(os.geteuid()).pw_name
+    text = (
+        f"Set by {user} with 'yunetas node-marks set allow-package-over-source' on "
+        f"{datetime.now().strftime('%Y-%m-%d %H:%M')}.\n"
+        f"The package installs on this node, which builds from source, and replaces "
+        f"outputs/, outputs_ext/ and the web server with what it carries. After each "
+        f"install, rebuild everything, the external libraries first.\n"
+    )
+    try:
+        r1 = subprocess.run(["sudo", "-n", "mkdir", "-p", os.path.dirname(ALLOW_PACKAGE_OVER_SOURCE)],
+                            capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        r2 = None
+        if r1.returncode == 0:
+            r2 = subprocess.run(["sudo", "-n", "tee", ALLOW_PACKAGE_OVER_SOURCE], input=text,
+                                capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"[red]Error: cannot run sudo: {e}[/red]")
+        return False
+    failed = r1 if r1.returncode != 0 else r2
+    if failed is not None and failed.returncode == 0:
+        return True
+    print(f"[red]Error: 'sudo -n' could not write {ALLOW_PACKAGE_OVER_SOURCE}: "
+          f"{escape((failed.stderr or '').strip()) if failed else ''}. As root: "
+          f"touch {ALLOW_PACKAGE_OVER_SOURCE}[/red]")
+    return False
+
+
+def reset_allow_over_source():
+    """Remove the mark as root (sudo -n). True when done (said)."""
+    try:
+        r = subprocess.run(["sudo", "-n", "rm", "-f", ALLOW_PACKAGE_OVER_SOURCE],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"[red]Error: cannot run sudo: {e}[/red]")
+        return False
+    if r.returncode == 0:
+        return True
+    print(f"[red]Error: 'sudo -n' could not remove {ALLOW_PACKAGE_OVER_SOURCE}: "
+          f"{escape((r.stderr or '').strip())}. As root: rm {ALLOW_PACKAGE_OVER_SOURCE}[/red]")
+    return False
+
+
+def write_development_machine(value):
+    """
+    Set (value True) or take away (False) "Agent22.development_machine" in
+    the "global" of agent22's json, the key in any case as the agent reads
+    it: one key with true, or none. The file is written whole (a temporary
+    file, then a rename), with its mode. True when done (said).
+    """
+    try:
+        with open(AGENT22_JSON, encoding="utf-8") as f:
+            config = json.load(f)
+        mode = os.stat(AGENT22_JSON).st_mode & 0o7777
+    except (OSError, ValueError) as e:
+        print(f"[red]Error: cannot read the json of agent22, {AGENT22_JSON}: {e}[/red]")
+        return False
+    if not isinstance(config, dict):
+        print(f"[red]Error: {AGENT22_JSON} is not a json object.[/red]")
+        return False
+    section = config.get("global")
+    if section is None:
+        section = {}
+        config["global"] = section
+    if not isinstance(section, dict):
+        print(f"[red]Error: the \"global\" of {AGENT22_JSON} is not a json object.[/red]")
+        return False
+    for key in [k for k in section if k.lower() == DEVELOPMENT_MACHINE_KEY.lower()]:
+        del section[key]
+    if value:
+        section[DEVELOPMENT_MACHINE_KEY] = True
+    tmp = AGENT22_JSON + ".node-marks.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(config, f, indent=4, ensure_ascii=False)
+            f.write("\n")
+        os.chmod(tmp, mode)
+        os.replace(tmp, AGENT22_JSON)
+    except OSError as e:
+        print(f"[red]Error: cannot write {AGENT22_JSON}: {e.strerror}[/red]")
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+    return True
+
+
+NODE_MARKS = {
+    "allow-package-over-source": {
+        "where": ALLOW_PACKAGE_OVER_SOURCE + " (a file of root; what it holds does not count)",
+        "what": "The yuneta-agent package installs on this node although it builds from "
+                "source: its preinst, and 'yunetas install-stored-package', refuse it without "
+                "the mark. The package then replaces outputs/, outputs_ext/ and the web server "
+                "with what it carries: rebuild everything after each install, the external "
+                "libraries first. For one install only, give YUNETAS_FORCE_OVER_SOURCE=1 to "
+                "the package manager instead.",
+        "is_set": allow_over_source_is_set,
+        "set": set_allow_over_source,
+        "reset": reset_allow_over_source,
+        "after": "",
+    },
+    "development-machine": {
+        "where": f"{AGENT22_JSON}: \"global\": {{\"{DEVELOPMENT_MACHINE_KEY}\": true}}",
+        "what": "This node is a development machine. agent22 gives no packages "
+                "(list-built-packages, read-built-package, build-package and "
+                "build-package-status refuse) and says so in its card, upgrade-agent and "
+                "'yunetas restart-agents' keep no copy of an old agent, and 'yunetas "
+                "package' copies nothing into the store of packages.",
+        "is_set": lambda: bool(is_development_machine()),
+        "set": lambda: write_development_machine(True),
+        "reset": lambda: write_development_machine(False),
+        "after": "agent22 reads it when it starts: run 'yunetas restart-agents' for it to "
+                 "take it.",
+    },
+}
+
+
+def node_mark_or_exit(name):
+    mark = NODE_MARKS.get(name)
+    if mark is None:
+        print(f"[red]Error: '{escape(name)}' is no mark. The marks: "
+              f"{', '.join(NODE_MARKS)}.[/red]")
+        raise typer.Exit(code=2)
+    return mark
+
+
+@node_marks_app.command("show")
+def node_marks_show():
+    """
+    Each mark of this node: whether it is set, where it lives, and what it
+    changes.
+    """
+    for name, mark in NODE_MARKS.items():
+        state = "[yellow]SET[/yellow]" if mark["is_set"]() else "[green]not set[/green]"
+        print(f"[cyan]{name}[/cyan]  {state}")
+        print(f"    where: {escape(mark['where'])}")
+        for line in textwrap.wrap(mark["what"], 76, break_on_hyphens=False):
+            print(f"    {escape(line)}")
+    print("\nSet one with 'yunetas node-marks set <mark>', take it away with "
+          "'yunetas node-marks reset <mark>'.")
+
+
+def change_node_mark(name, value, yes, dry_run):
+    mark = node_mark_or_exit(name)
+    verb = "set" if value else "reset"
+    if bool(mark["is_set"]()) == value:
+        print(f"[green]{name} is already {'set' if value else 'not set'}: nothing to do.[/green]")
+        return
+    print(f"[cyan]{name}[/cyan]  {escape(mark['where'])}")
+    for line in textwrap.wrap(mark["what"], 76, break_on_hyphens=False):
+        print(f"    {escape(line)}")
+    if dry_run:
+        print(f"[yellow]node-marks {verb} dry-run: nothing was changed.[/yellow]")
+        return
+    if not yes:
+        if not typer.confirm(f"{'Set' if value else 'Reset'} {name} on this node?", default=False):
+            print("[yellow]Aborted: nothing was changed.[/yellow]")
+            raise typer.Exit(code=1)
+    if not mark[verb]():
+        raise typer.Exit(code=1)
+    print(f"[green]{name}: {'set' if value else 'reset'}.[/green]")
+    if mark["after"]:
+        print(f"[yellow]{mark['after']}[/yellow]")
+
+
+@node_marks_app.command("set")
+def node_marks_set(
+    name: str = typer.Argument(..., help="The mark: allow-package-over-source, development-machine."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before the change."),
+    dry_run: bool = typer.Option(False, "--dry-run", "-n", help="Say what changes, change nothing."),
+):
+    """
+    Set a mark on this node. allow-package-over-source is a file of root,
+    written with 'sudo -n'. development-machine is a key of agent22's json,
+    and agent22 reads it when it starts.
+    """
+    change_node_mark(name, True, yes, dry_run)
+
+
+@node_marks_app.command("reset")
+def node_marks_reset(
+    name: str = typer.Argument(..., help="The mark: allow-package-over-source, development-machine."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before the change."),
+    dry_run: bool = typer.Option(False, "--dry-run", "-n", help="Say what changes, change nothing."),
+):
+    """
+    Take a mark away from this node: the refusal or the behavior that it
+    lifted comes back.
+    """
+    change_node_mark(name, False, yes, dry_run)
 
 
 def version_callback(value: bool):

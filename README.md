@@ -85,6 +85,7 @@ yunetas restart-agents [-n|-y|--without-spare]  # restart both agents (start the
                                 # spare once the main answers
 yunetas list-stored-packages                    # the store of packages of the node
 yunetas install-stored-package <name|path> [-n|-y]  # install one of the store, as root
+yunetas node-marks show|set|reset [<mark>]      # the marks of this node
 ```
 
 On a **runtime-only node** (installed from the `.deb`/`.rpm`: `outputs/`,
@@ -410,7 +411,24 @@ agent22. The command prints the unit: follow it with `sudo journalctl -u
 When a package comes in, the store keeps it and the package of the version
 installed, and removes the others: there is no downgrade. On a node that
 builds from source the command refuses, as the preinst of the package does,
-unless `/etc/yuneta/allow-package-over-source` is there.
+unless the node has the mark `allow-package-over-source`.
+
+
+# The marks of this node
+
+A mark changes what the packages, the agents and this CLI do on one node, and
+you set it by hand (since 1.7.1):
+
+```shell
+yunetas node-marks show                                  # each mark, its state, where it lives
+yunetas node-marks set allow-package-over-source         # asks first (-y asks nothing)
+yunetas node-marks reset development-machine -n          # say what changes, change nothing
+```
+
+| Mark | Where it lives | What it changes |
+|------|----------------|-----------------|
+| `allow-package-over-source` | `/etc/yuneta/allow-package-over-source`, a file of root (written with `sudo -n`) | The package installs on a node that builds from source. Then rebuild everything, the external libraries first. |
+| `development-machine` | `"Agent22.development_machine": true` in `/yuneta/agent/yuneta_agent22.json` | agent22 gives no packages, the agents keep no copy of an old agent, and `yunetas package` copies nothing into the store. agent22 reads it when it starts: run `yunetas restart-agents`. |
 
 
 # Deploy flow

@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 1.7.1 -- 12-Dec-2026
+- **`yunetas node-marks show|set|reset`: the marks of this node.** A mark
+  changes what the packages, the agents and this CLI do on one node, and it
+  is set by hand. Up to 1.7.0 no command showed them, and an operator had to
+  know where each one lives.
+    - `show` gives each mark, whether it is set, where it lives and what it
+      changes.
+    - `set <mark>` and `reset <mark>` put it and take it away, after a
+      question (`-y` asks nothing, `-n` changes nothing).
+    - `allow-package-over-source` is the file
+      `/etc/yuneta/allow-package-over-source`, of root, written and removed
+      with `sudo -n`. With it the package installs on a node that builds from
+      source.
+    - `development-machine` is `"Agent22.development_machine": true` in the
+      json of agent22, the key in any case. agent22 reads it when it
+      starts: run `yunetas restart-agents` after a change.
+- The refusal of `install-stored-package` on a node that builds from source,
+  and the message of `package` on a development machine, name the mark.
+
 ## 1.7.0 -- 12-Dec-2026
 - **The store of packages of the node.** `/yuneta/agent/packages` holds the
   `yuneta-agent` packages that the node can install: the ones that a deploy
