@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## 1.7.0 -- 12-Dec-2026
+- **The store of packages of the node.** `/yuneta/agent/packages` holds the
+  `yuneta-agent` packages that the node can install: the ones that a deploy
+  center uploads through agent22 (SDK 7.34.18+), and the one that `yunetas
+  package` makes. Each one has its `.sha256` beside it. When a package comes
+  in, the store keeps it and the package of the version installed, and
+  removes the others.
+- **`yunetas list-stored-packages`** lists the store, newest first, with the
+  version of each package and the one installed.
+- **`yunetas install-stored-package <name or path>`** installs a package of
+  the store, as `install-stored-package` of agent22 does: it writes the name
+  and the sha256 for `/usr/libexec/yuneta/install-package` and runs it with
+  `sudo -n`. A path to a `.deb` or `.rpm` goes into the store first. On a
+  node that builds from source it refuses, as the preinst of the package
+  does, unless `/etc/yuneta/allow-package-over-source` is there. `-n` shows
+  the package, and installs nothing.
+- **`yunetas package` copies the package that it makes into the store**,
+  with its `.sha256`. A development machine
+  (`"Agent22.development_machine": true`) gets no copy.
+
 ## 1.6.2 -- 12-Dec-2026
 - **`restart-agents` keeps one copy of an agent, in
   `/yuneta/agent/backups/`.** Up to 1.6.1 it kept the binary that ran as

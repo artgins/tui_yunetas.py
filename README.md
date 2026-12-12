@@ -83,6 +83,8 @@ yunetas set-start-priorities  [-n|-a|--rule P=N]  # launch tier of each yuno, by
 yunetas restart-agents [-n|-y|--without-spare]  # restart both agents (start the
                                 # ones that do not run): the main one, then the
                                 # spare once the main answers
+yunetas list-stored-packages                    # the store of packages of the node
+yunetas install-stored-package <name|path> [-n|-y]  # install one of the store, as root
 ```
 
 On a **runtime-only node** (installed from the `.deb`/`.rpm`: `outputs/`,
@@ -374,9 +376,41 @@ staging tree of the builder, and it keeps the newest `--keep` packages of the
 target in `dist/` (2 by default). A package with the builder's own name is
 not removed.
 
+Then it copies the package, with its `.sha256`, into the store of packages
+of the node, `/yuneta/agent/packages` (since 1.7.0). A development machine
+(`"Agent22.development_machine": true` in the json of agent22) gets no copy.
+
 The build replaces `outputs/`, so the yunos of the registered projects are
 not there after it. Build them again before you push them from this machine.
 The agents are installed again too: `yunetas restart-agents` starts them.
+
+
+# The store of packages of this node
+
+Each node keeps the `yuneta-agent` packages that it can install in
+`/yuneta/agent/packages` (since 1.7.0, with SDK 7.34.18+). A deploy center
+uploads them there through agent22 (`upload-package`), and `yunetas package`
+copies there the one that it makes. Run these commands on the node, as the
+user that owns the agents:
+
+```shell
+yunetas list-stored-packages                                    # the store, newest first
+yunetas install-stored-package yuneta-agent-7.34.18-1-amd64.deb  # install one of them
+yunetas install-stored-package /tmp/yuneta-agent-7.34.18-1-amd64.deb   # store a file, then install it
+```
+
+`install-stored-package` writes the name and the sha256 of the package in
+`/yuneta/agent/install-package/` and runs `sudo -n
+/usr/libexec/yuneta/install-package start`. That program of the package
+copies the package from the store, checks its sha256 and installs it in a
+transient systemd unit. Its postinst restarts the main agent, and then
+agent22. The command prints the unit: follow it with `sudo journalctl -u
+<unit> -f`.
+
+When a package comes in, the store keeps it and the package of the version
+installed, and removes the others: there is no downgrade. On a node that
+builds from source the command refuses, as the preinst of the package does,
+unless `/etc/yuneta/allow-package-over-source` is there.
 
 
 # Deploy flow

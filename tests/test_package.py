@@ -88,7 +88,13 @@ def tree(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "report_stale_agents", lambda: None)
     monkeypatch.setattr(m, "load_registered_projects", lambda: [])
     monkeypatch.setattr(m, "final_messages", [])
-    return {"base": base, "dist": pkg / "dist", "log": log, "fail": fail, "calls": calls}
+    store = tmp_path / "store"
+    monkeypatch.setattr(m, "STORE_DIR", str(store))
+    monkeypatch.setattr(m, "is_development_machine", lambda: False)
+    monkeypatch.setattr(m, "installed_package_version", lambda fmt: "")
+    monkeypatch.setattr(m, "package_file_version", lambda fmt, path: "")
+    return {"base": base, "dist": pkg / "dist", "log": log, "fail": fail, "calls": calls,
+            "store": store}
 
 
 def calls(tree):
@@ -266,6 +272,40 @@ def test_package_named_with_its_target_and_its_sha256(tree):
     assert (dist / (NODE + ".sha256")).read_text() == f"{hashlib.sha256(data).hexdigest()}  {NODE}\n"
     assert not (tree["base"] / "packages" / "deb" / "build" / "deb" / "amd64" /
                 f"yuneta-agent-{VERSION}-1-amd64").exists()
+    # and a copy in the store of packages of the node, with the same .sha256
+    store = tree["store"]
+    assert (store / NODE).read_bytes() == data
+    assert (store / (NODE + ".sha256")).read_text() == f"{hashlib.sha256(data).hexdigest()}  {NODE}\n"
+    assert sorted(os.listdir(store)) == [NODE, NODE + ".sha256"]
+
+
+def test_the_store_keeps_the_new_package_alone(tree):
+    """No version is installed (the fake says none): the store removes the old packages."""
+    store = tree["store"]
+    store.mkdir()
+    old = "yuneta-agent-7.39.8-1-amd64-debian-12.deb"
+    (store / old).write_text("old")
+    (store / (old + ".sha256")).write_text("x")
+    r = run("-y")
+    assert r.exit_code == 0, r.output
+    assert sorted(os.listdir(store)) == [NODE, NODE + ".sha256"]
+
+
+def test_no_copy_in_the_store_on_a_development_machine(tree, monkeypatch):
+    monkeypatch.setattr(m, "is_development_machine", lambda: True)
+    r = run("-y")
+    assert r.exit_code == 0, r.output
+    assert "development machine" in out(r)
+    assert not tree["store"].exists()
+    assert (tree["dist"] / NODE).exists()
+
+
+def test_a_store_that_cannot_be_written_fails(tree):
+    tree["store"].write_text("a file where the store goes")
+    r = run("-y")
+    assert r.exit_code == 1
+    assert "cannot put" in out(r)
+    assert (tree["dist"] / NODE).exists()
 
 
 def test_one_package_per_version_release(tree):

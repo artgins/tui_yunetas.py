@@ -2675,9 +2675,11 @@ def package(
     packages/ for this arch makes the package. It goes to
     packages/<deb|rpm>/dist/ with its target in its name
     (yuneta-agent-<version>-<release>-<arch>-<ID>-<VERSION_ID>.deb) and its
-    <package>.sha256 beside it. When dist/ already has a package of this
-    version-release, nothing is made: two packages of one version-release
-    have different bytes.
+    <package>.sha256 beside it, and a copy goes to the store of packages of
+    this node, /yuneta/agent/packages (none on a development machine): the
+    store keeps it and the package of the version installed. When dist/
+    already has a package of this version-release, nothing is made: two
+    packages of one version-release have different bytes.
     """
     if not sdk_has_sources() or \
             not os.path.isdir(os.path.join(YUNETAS_BASE, "kernel")) or \
@@ -2735,6 +2737,8 @@ def package(
         print(f"  2. {os.path.join(pkg_dir, t['script'])}")
         print(f"  3. Name the package with its target ({t['target']}), write its .sha256, "
               f"remove the staging tree, keep {keep} package(s) of this target in dist/")
+        print(f"  4. Copy it to the store of packages, {STORE_DIR}, which keeps it and the "
+              f"package of the version installed (no copy on a development machine)")
         print("[yellow]package dry-run: nothing was built.[/yellow]")
         return
 
@@ -2780,6 +2784,7 @@ def package(
 
     cleaned = remove_package_staging(t)
     pruned = prune_node_packages(dist, t, keep)
+    stored = copy_built_package_to_store(final_path, final_name, sha256)
 
     report_stale_agents()
     if load_registered_projects():
@@ -2794,8 +2799,376 @@ def package(
         f"    sha256 {sha256}\n"
     )
     print("\n".join(final_messages))
-    if not cleaned or not pruned:
+    if not cleaned or not pruned or not stored:
         raise typer.Exit(code=1)
+
+
+#
+#   The store of packages of this node
+#
+#   /yuneta/agent/packages holds the yuneta-agent packages that this node
+#   can install: the ones a deploy center uploads through agent22
+#   (upload-package), and the one 'yunetas package' makes here. Each one
+#   has its <name>.sha256 beside it, the line of sha256sum. When a package
+#   comes in, the store keeps it and the package of the version installed,
+#   and removes the others (there is no downgrade). agent22 does the same
+#   in C (prune_package_store() of c_agent22.c): the two must agree.
+#
+STORE_DIR = os.path.join(AGENT_DIR, "packages")
+INSTALL_DATA_DIR = os.path.join(AGENT_DIR, "install-package")
+INSTALL_PROGRAM = "/usr/libexec/yuneta/install-package"
+ALLOW_PACKAGE_OVER_SOURCE = "/etc/yuneta/allow-package-over-source"
+SOURCE_NODE_DIR = "/yuneta/development/yunetas"
+STORED_NAME_MAX = 247   # NAME_MAX less ".sha256" and one
+
+
+def stored_package_format(name):
+    """'deb' or 'rpm' when name is the name of a package of the store
+    (yuneta-agent-<...>.deb or .rpm, of [A-Za-z0-9._+~-], no path), else None."""
+    if not isinstance(name, str) or len(name) > STORED_NAME_MAX:
+        return None
+    m = re.fullmatch(rf"{re.escape(PACKAGE_PROJECT)}-[A-Za-z0-9._+~-]+\.(deb|rpm)", name)
+    return m.group(1) if m else None
+
+
+def first_output_line(argv):
+    """The first line that argv prints, or '' (a tool that is not there, a failure)."""
+    try:
+        res = subprocess.run(argv, capture_output=True, text=True,
+                             stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if res.returncode != 0:
+        return ""
+    lines = (res.stdout or "").splitlines()
+    return lines[0].strip() if lines else ""
+
+
+def package_file_version(fmt, path):
+    """The version-release of a package file ('7.34.18-1'), as dpkg-deb or rpm reads it, or ''."""
+    if fmt == "deb":
+        return first_output_line(["dpkg-deb", "-f", path, "Version"])
+    return first_output_line(["rpm", "-qp", "--qf", "%{VERSION}-%{RELEASE}\\n", path])
+
+
+def installed_package_version(fmt):
+    """The version-release of yuneta-agent installed, as dpkg or rpm says it, or ''."""
+    if fmt == "deb":
+        line = first_output_line(
+            ["dpkg-query", "-W", "-f", "${Status}|${Version}\\n", PACKAGE_PROJECT]
+        )
+        installed = "install ok installed|"
+        return line[len(installed):] if line.startswith(installed) else ""
+    if first_output_line(["rpm", "-q", "--qf", "%{NAME}\\n", PACKAGE_PROJECT]) != PACKAGE_PROJECT:
+        return ""
+    return first_output_line(["rpm", "-q", "--qf", "%{VERSION}-%{RELEASE}\\n", PACKAGE_PROJECT])
+
+
+def read_stored_sha256(name):
+    """The sha256 of the package name of the store, from its .sha256 (the line of
+    sha256sum that names it), in lower case; None when there is no such line."""
+    path = os.path.join(STORE_DIR, name + ".sha256")
+    try:
+        if os.path.islink(path) or not os.path.isfile(path):
+            return None
+        with open(path, encoding="utf-8") as f:
+            line = f.read(64 + 2 + 256).rstrip("\r\n")
+    except (OSError, UnicodeDecodeError):
+        return None
+    m = re.fullmatch(r"([0-9a-fA-F]{64})[ ][ *](.+)", line)
+    if not m or m.group(2) != name:
+        return None
+    return m.group(1).lower()
+
+
+def list_stored_packages():
+    """The packages of the store, newest first: dicts of file, path, size, mtime,
+    sha256, version, installed; and how many files named like a package are
+    not listed (a link, or no .sha256 that names them)."""
+    packages = []
+    others = 0
+    try:
+        names = os.listdir(STORE_DIR)
+    except OSError:
+        return packages, others
+    installed = {}
+    for name in names:
+        fmt = stored_package_format(name)
+        if fmt is None:
+            continue
+        path = os.path.join(STORE_DIR, name)
+        sha = read_stored_sha256(name)
+        if os.path.islink(path) or not os.path.isfile(path) or sha is None:
+            others += 1
+            continue
+        if fmt not in installed:
+            installed[fmt] = installed_package_version(fmt)
+        version = package_file_version(fmt, path)
+        st = os.stat(path)
+        packages.append({
+            "file": name,
+            "path": path,
+            "size": st.st_size,
+            "mtime": st.st_mtime,
+            "sha256": sha,
+            "version": version,
+            "installed": bool(version) and version == installed[fmt],
+        })
+    packages.sort(key=lambda p: p["mtime"], reverse=True)
+    return packages, others
+
+
+def prune_package_store(keep):
+    """
+    Keep in the store the package keep and the one of the version installed;
+    remove the others with their .sha256. A link, or another file named like a
+    package, is left alone. Return (the names removed, True when every removal
+    worked).
+    """
+    removed = []
+    ok = True
+    try:
+        names = sorted(os.listdir(STORE_DIR))
+    except OSError as e:
+        print(f"[red]Cannot read the store {STORE_DIR}: {e.strerror}[/red]")
+        return removed, False
+    installed = {}
+    for name in names:
+        fmt = stored_package_format(name)
+        if fmt is None or name == keep:
+            continue
+        path = os.path.join(STORE_DIR, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            continue
+        if fmt not in installed:
+            installed[fmt] = installed_package_version(fmt)
+        if installed[fmt] and package_file_version(fmt, path) == installed[fmt]:
+            continue
+        try:
+            os.remove(path)
+        except OSError as e:
+            print(f"[red]Cannot remove the old package {path}: {e.strerror}[/red]")
+            ok = False
+            continue
+        try:
+            os.remove(path + ".sha256")
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            print(f"[red]Cannot remove {path}.sha256: {e.strerror}[/red]")
+            ok = False
+        removed.append(name)
+    return removed, ok
+
+
+def put_package_in_store(src, name, sha256=None):
+    """
+    Copy the package file src into the store as name, with its .sha256 (the
+    sha256 given, or computed), then prune the store. Return the sha256, or
+    None when it could not be stored (said).
+    """
+    if stored_package_format(name) is None:
+        print(f"[red]Error: '{escape(name)}' is not the name of a package of the store "
+              f"({PACKAGE_PROJECT}-<...>.deb or .rpm, of [A-Za-z0-9._+~-]).[/red]")
+        return None
+    dst = os.path.join(STORE_DIR, name)
+    tmp = os.path.join(STORE_DIR, f".copy-{name}")
+    try:
+        os.makedirs(STORE_DIR, exist_ok=True)
+        if sha256 is None:
+            sha256 = file_sha256(src)
+        shutil.copyfile(src, tmp)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, dst)
+        with open(dst + ".sha256", "w", encoding="utf-8") as f:
+            f.write(f"{sha256}  {name}\n")
+    except OSError as e:
+        print(f"[red]Error: cannot put {escape(name)} in the store {STORE_DIR}: "
+              f"{e.filename}: {e.strerror}[/red]")
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return None
+    removed, ok = prune_package_store(name)
+    for old in removed:
+        print(f"[green]Removed the old package {os.path.join(STORE_DIR, old)} "
+              f"from the store[/green]")
+    if not ok:
+        print("[yellow]The store keeps an old package that could not be removed "
+              "(said above).[/yellow]")
+    return sha256
+
+
+def copy_built_package_to_store(path, name, sha256):
+    """The step of 'yunetas package' that copies the package to the store. True
+    when it is there, or when this is a development machine (no copy)."""
+    if is_development_machine():
+        print(f"[yellow]No copy in the store {STORE_DIR}: this is a development machine "
+              f"(Agent22.development_machine).[/yellow]")
+        return True
+    if put_package_in_store(path, name, sha256) is None:
+        return False
+    final_messages.append(f"    in the store too: {os.path.join(STORE_DIR, name)}")
+    return True
+
+
+def node_builds_from_source():
+    """The test of the packages' preinst: the sources of the SDK, with kernel/ and .git."""
+    return os.path.isdir(os.path.join(SOURCE_NODE_DIR, "kernel")) and \
+        os.path.exists(os.path.join(SOURCE_NODE_DIR, ".git"))
+
+
+@app.command(
+    name="list-stored-packages",
+    rich_help_panel=PANEL_DEPLOY,
+    short_help="List the packages of the store of this node (/yuneta/agent/packages).",
+)
+def list_stored_packages_cmd():
+    """
+    The yuneta-agent packages of the store of THIS node, newest first: the ones
+    a deploy center uploaded through agent22 (upload-package) and the one
+    'yunetas package' made here. Each with its version, its size, its date, its
+    sha256, and a mark on the version installed. Install one with 'yunetas
+    install-stored-package <name>'.
+    """
+    packages, others = list_stored_packages()
+    if not packages:
+        print(f"[yellow]The store {STORE_DIR} has no package.[/yellow]")
+    for p in packages:
+        mark = "[green]installed[/green]" if p["installed"] else ""
+        date = datetime.fromtimestamp(p["mtime"]).strftime("%Y-%m-%d %H:%M")
+        print(f"  [cyan]{p['file']}[/cyan]  {p['version'] or '?'}  {human_bytes(p['size'])}  "
+              f"{date}  {p['sha256'][:12]}  {mark}")
+    if others:
+        print(f"[yellow]{others} other {PACKAGE_PROJECT} file(s) not listed: a link, or no "
+              f".sha256 that names them.[/yellow]")
+
+
+@app.command(
+    name="install-stored-package",
+    rich_help_panel=PANEL_DEPLOY,
+    short_help="Install a package of the store of this node, as root, by the program of the package.",
+)
+def install_stored_package(
+    package: str = typer.Argument(
+        ...,
+        help="The name of a package of the store (yunetas list-stored-packages), or the "
+             "path of a .deb or .rpm, which is put in the store first."
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before the install."),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", "-n", help="Show what would be installed, install nothing."
+    ),
+):
+    """
+    Install a yuneta-agent package of the store of THIS node, as agent22's
+    install-stored-package does: the program of the package
+    (/usr/libexec/yuneta/install-package, run with 'sudo -n') copies it from
+    the store as the user of the agents, checks its sha256 and that it is
+    yuneta-agent, and installs it in a transient systemd unit. Its postinst
+    restarts the main agent, and agent22 once the main agent answers.
+
+    A path to a .deb or .rpm is put in the store first, under its own name
+    (the store then removes the packages that are neither it nor the version
+    installed). On a node that builds from source the package is refused, as
+    its preinst refuses it, unless /etc/yuneta/allow-package-over-source is
+    there. Run it as the user that owns the agents.
+    """
+    if node_builds_from_source() and not os.path.exists(ALLOW_PACKAGE_OVER_SOURCE):
+        print(f"[red]Error: this node builds from source ({SOURCE_NODE_DIR} has kernel/ and "
+              f".git): the package's preinst refuses it. Its agents are upgraded with a build "
+              f"and 'yunetas restart-agents'. To take the package anyway, see "
+              f"{ALLOW_PACKAGE_OVER_SOURCE} in the installation guide.[/red]")
+        raise typer.Exit(code=1)
+    if os.geteuid() == 0:
+        print("[red]Error: run it as the user that owns the agents, not as root: the data "
+              "of the install goes in their directory.[/red]")
+        raise typer.Exit(code=1)
+    if not os.access(INSTALL_PROGRAM, os.X_OK):
+        print(f"[red]Error: this node has no {INSTALL_PROGRAM}: its package is 7.31.29 or "
+              f"before. Upgrade the package by hand once (install.sh, or apt-get/dnf install "
+              f"as root).[/red]")
+        raise typer.Exit(code=1)
+
+    if os.sep in package:
+        src = os.path.abspath(package)
+        name = os.path.basename(src)
+        if not os.path.isfile(src):
+            print(f"[red]Error: {escape(src)} is not a file.[/red]")
+            raise typer.Exit(code=1)
+        if os.path.dirname(src) != STORE_DIR:
+            if dry_run:
+                print(f"[cyan]Would put[/cyan] {escape(src)} in the store {STORE_DIR}, "
+                      f"then install it")
+                print("[yellow]install-stored-package dry-run: nothing was installed.[/yellow]")
+                return
+            if put_package_in_store(src, name) is None:
+                raise typer.Exit(code=1)
+            print(f"[green]{escape(name)} is in the store {STORE_DIR}[/green]")
+    else:
+        name = package
+
+    fmt = stored_package_format(name)
+    path = os.path.join(STORE_DIR, name)
+    sha256 = read_stored_sha256(name)
+    if fmt is None or os.path.islink(path) or not os.path.isfile(path) or sha256 is None:
+        print(f"[red]Error: '{escape(name)}' is not a package of the store {STORE_DIR} "
+              f"(yunetas list-stored-packages).[/red]")
+        raise typer.Exit(code=1)
+    version = package_file_version(fmt, path)
+    installed = installed_package_version(fmt)
+    print(f"[cyan]Package[/cyan]    {name}")
+    print(f"[cyan]Version[/cyan]    {version or '?'}  (installed: {installed or 'none'})")
+    print(f"[cyan]sha256[/cyan]     {sha256}")
+    if dry_run:
+        print("[yellow]install-stored-package dry-run: nothing was installed.[/yellow]")
+        return
+    if not yes:
+        if not typer.confirm(
+            "Install it as root? Its postinst restarts both agents of this node.",
+            default=False
+        ):
+            print("[yellow]Aborted: nothing was installed.[/yellow]")
+            raise typer.Exit(code=1)
+
+    try:
+        os.makedirs(INSTALL_DATA_DIR, exist_ok=True)
+        for old in ("install-package.sh", "result", "name", "url", "file"):
+            try:
+                os.remove(os.path.join(INSTALL_DATA_DIR, old))
+            except FileNotFoundError:
+                pass
+        for key, value in (("file", name), ("sha256", sha256)):
+            data_path = os.path.join(INSTALL_DATA_DIR, key)
+            with open(data_path, "w", encoding="utf-8") as f:
+                f.write(value)
+            os.chmod(data_path, 0o644)
+    except OSError as e:
+        print(f"[red]Error: cannot write the data of the install in {INSTALL_DATA_DIR}: "
+              f"{e.filename}: {e.strerror}[/red]")
+        raise typer.Exit(code=1)
+
+    try:
+        res = subprocess.run(["sudo", "-n", INSTALL_PROGRAM, "start"], capture_output=True,
+                             text=True, stdin=subprocess.DEVNULL, timeout=120)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"[red]Error: cannot run 'sudo -n {INSTALL_PROGRAM} start': {e}[/red]")
+        raise typer.Exit(code=1)
+    output = ((res.stdout or "") + (res.stderr or "")).splitlines()
+    unit = ""
+    for line in output:
+        words = line.split()
+        if len(words) > 1 and words[0] == "started":
+            unit = words[1]
+    if res.returncode != 0 or not unit:
+        print(f"[red]Error: the install did not start: "
+              f"{escape(output[-1]) if output else 'the program said nothing'}[/red]")
+        raise typer.Exit(code=1)
+    print(f"[green]Installing {name} in the unit {unit}.[/green] Its postinst restarts the "
+          f"main agent, and then agent22.")
+    print(f"  Follow it:   sudo journalctl -u {unit} -f")
+    print("  Its result:  cat /var/lib/yuneta/install-package/result")
 
 
 def version_callback(value: bool):
