@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 1.6.1 -- 12-Dec-2026
+- **The help of `yunetas` lists the commands in panels with titles:** Build,
+  Sources, Configuration of the SDK, Projects, Nodes, Deploy and About. Each
+  command has a summary of one line. The full text stays in
+  `yunetas <command> --help`. No command or option changed.
+- The description of the CLI says what it does, and no longer calls it a TUI.
+
 ## 1.6.0 -- 11-Dec-2026
 - **`yunetas restart-agents` restarts both agents, for any reason.** Up to
   1.5.1 it restarted only an agent that ran a binary that a build replaced, and

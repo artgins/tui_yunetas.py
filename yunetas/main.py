@@ -127,13 +127,29 @@ def default_jobs():
     except (AttributeError, OSError):
         return os.cpu_count() or 1
 
+#
+#   Panels of the help: each command names the one it is listed in. typer
+#   lists the panels in the order of the first command of each, and the
+#   commands of a panel in the order they are defined in this file.
+#
+PANEL_BUILD = "Build"
+PANEL_SOURCES = "Sources"
+PANEL_CONFIG = "Configuration of the SDK"
+PANEL_PROJECTS = "Projects"
+PANEL_NODES = "Nodes"
+PANEL_DEPLOY = "Deploy"
+PANEL_ABOUT = "About"
+
 # Create the app.
-app = typer.Typer(help="TUI for yunetas SDK")
+app = typer.Typer(help="The CLI of the yunetas SDK: build the SDK and its projects, and deploy them to the nodes.")
 
 console = Console()
 
 
-@app.command()
+@app.command(
+    rich_help_panel=PANEL_BUILD,
+    short_help="Create the build directories of the SDK and of the registered projects, from .config.",
+)
 def init(
     projects: Optional[List[str]] = typer.Argument(
         None, help="Initialize only these registered projects (the SDK is skipped)."
@@ -295,7 +311,7 @@ def ext_libs_mismatch():
     return f"installed [red]{current}[/red] != required [green]{required}[/green]"
 
 
-@app.command()
+@app.command(rich_help_panel=PANEL_BUILD)
 def build(
     projects: Optional[List[str]] = typer.Argument(
         None, help="Build only these registered projects (the SDK is skipped)."
@@ -358,7 +374,7 @@ def build(
     print("\n".join(final_messages))
 
 
-@app.command()
+@app.command(rich_help_panel=PANEL_BUILD)
 def clean(
     projects: Optional[List[str]] = typer.Argument(
         None, help="Clean only these registered projects (the SDK is skipped)."
@@ -428,7 +444,10 @@ def pull_next_steps(results, include_sdk):
     return steps
 
 
-@app.command()
+@app.command(
+    rich_help_panel=PANEL_SOURCES,
+    short_help="Update the SDK and the registered projects from upstream. It builds nothing.",
+)
 def pull(
     projects: Optional[List[str]] = typer.Argument(
         None, help="Pull only these registered projects (the SDK is skipped)."
@@ -496,7 +515,10 @@ def pull(
     print("\n".join(final_messages))
 
 
-@app.command()
+@app.command(
+    rich_help_panel=PANEL_CONFIG,
+    short_help="Edit the .config of the SDK in menus. After a change, run 'yunetas init'.",
+)
 def menuconfig(
     defaults: bool = typer.Option(
         False, "--defaults",
@@ -561,7 +583,7 @@ config_app = typer.Typer(
     help="The .config of the SDK with no menus: show, set, defaults, diff.",
     no_args_is_help=True,
 )
-app.add_typer(config_app, name="config")
+app.add_typer(config_app, name="config", rich_help_panel=PANEL_CONFIG)
 
 
 def require_sdk_kconfig():
@@ -737,7 +759,11 @@ CLONE_STATUS_TEXT = {
 }
 
 
-@app.command(name="clone-sdk")
+@app.command(
+    name="clone-sdk",
+    rich_help_panel=PANEL_SOURCES,
+    short_help="Put the SDK repository, at the installed tag, into the sparse SDK of a package.",
+)
 def clone_sdk(
     main_branch: bool = typer.Option(
         False, "--main",
@@ -797,7 +823,11 @@ def clone_sdk(
         print("HEAD is at the tag: 'git checkout main' before 'yunetas pull'.")
 
 
-@app.command(name="clone-project")
+@app.command(
+    name="clone-project",
+    rich_help_panel=PANEL_SOURCES,
+    short_help="Clone project repositories beside the SDK and register them.",
+)
 def clone_project(
     urls: List[str] = typer.Argument(..., help="The repositories of the projects."),
     projects_dir: Optional[str] = typer.Option(
@@ -859,7 +889,11 @@ def clone_project(
         raise typer.Exit(code=1)
 
 
-@app.command(name="register-project")
+@app.command(
+    name="register-project",
+    rich_help_panel=PANEL_PROJECTS,
+    short_help="Register a project, so init, build, clean and sync-configs also process it.",
+)
 def register_project(
     path: str = typer.Argument(..., help="Project root directory (must contain yunos/CMakeLists.txt)."),
     name: Optional[str] = typer.Option(
@@ -905,7 +939,7 @@ def add_registered_project(abs_path, project_name):
     return "registered", None
 
 
-@app.command(name="unregister-project")
+@app.command(name="unregister-project", rich_help_panel=PANEL_PROJECTS)
 def unregister_project(
     name: str = typer.Argument(..., help="Registered project name (or its path)."),
 ):
@@ -924,7 +958,7 @@ def unregister_project(
     print(f"[green]Unregistered project '{name}'.[/green]")
 
 
-@app.command(name="list-projects")
+@app.command(name="list-projects", rich_help_panel=PANEL_PROJECTS)
 def list_projects():
     """
     List the registered projects.
@@ -943,7 +977,11 @@ def list_projects():
         print(f"  [cyan]{p['name']:<20}[/cyan] {p['path']}  {state}")
 
 
-@app.command(name="register-node")
+@app.command(
+    name="register-node",
+    rich_help_panel=PANEL_NODES,
+    short_help="Register a node, so a deploy can say --node <name> instead of a url and OAuth2 flags.",
+)
 def register_node(
     name: str = typer.Argument(..., help="Short name to use with --node (e.g. 'edge')."),
     url: Optional[str] = typer.Option(
@@ -1028,7 +1066,7 @@ def register_node(
               "OAuth2 flags passed by hand.[/yellow]")
 
 
-@app.command(name="unregister-node")
+@app.command(name="unregister-node", rich_help_panel=PANEL_NODES)
 def unregister_node(
     name: str = typer.Argument(..., help="Registered node name."),
 ):
@@ -1046,7 +1084,7 @@ def unregister_node(
     print(f"[green]Unregistered node '{name}'.[/green]")
 
 
-@app.command(name="list-nodes")
+@app.command(name="list-nodes", rich_help_panel=PANEL_NODES)
 def list_nodes():
     """
     List the registered deploy targets.
@@ -1069,6 +1107,7 @@ def list_nodes():
 @app.command(
     name="sync-binaries",
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    rich_help_panel=PANEL_DEPLOY,
 )
 def sync_binaries(
     ctx: typer.Context,
@@ -1102,6 +1141,8 @@ def sync_binaries(
 @app.command(
     name="sync-configs",
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    rich_help_panel=PANEL_DEPLOY,
+    short_help="Push the yuno configurations of each project (yunos/batches/<host>/) to an agent.",
 )
 def sync_configs(
     ctx: typer.Context,
@@ -1167,6 +1208,7 @@ def sync_configs(
 @app.command(
     name="sync",
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    rich_help_panel=PANEL_DEPLOY,
 )
 def sync(
     ctx: typer.Context,
@@ -1239,6 +1281,8 @@ def sync(
 @app.command(
     name="set-start-priorities",
     context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
+    rich_help_panel=PANEL_DEPLOY,
+    short_help="Set the start_priority of each yuno from its role: utilities, gates, dba.",
 )
 def set_start_priorities(
     ctx: typer.Context,
@@ -1300,7 +1344,7 @@ def upgrade_rows_summary(created, registered):
     return f"{created} created, {registered} already registered"
 
 
-@app.command(name="upgrade-yunos")
+@app.command(name="upgrade-yunos", rich_help_panel=PANEL_DEPLOY)
 def upgrade_yunos(
     snap_name: Optional[str] = typer.Option(
         None, "--snap-name", help="Rollback snap name (default: pre-upgrade-<YYYYMMDD>)."
@@ -1886,7 +1930,11 @@ def report_failed_main(main_state, spare_name, spare_runs):
               f"Start one of them on the node.[/red]")
 
 
-@app.command(name="restart-agents")
+@app.command(
+    name="restart-agents",
+    rich_help_panel=PANEL_DEPLOY,
+    short_help="Restart both agents of this node, one at a time. An agent that does not run is started.",
+)
 def restart_agents(
     yes: bool = typer.Option(
         False, "--yes", "-y", help="Don't ask before restarting."
@@ -2061,7 +2109,10 @@ def sdk_version():
     return tuple(int(x) for x in m.groups())
 
 
-@app.command()
+@app.command(
+    rich_help_panel=PANEL_BUILD,
+    short_help="Build the SDK and run its tests (ctest). The log goes to build/<date>.j<jobs>.txt.",
+)
 def test(
     jobs: int = typer.Option(
         default_jobs(), "--jobs", "-j", min=1,
@@ -2553,7 +2604,10 @@ def prune_node_packages(dist, t, keep):
     return ok
 
 
-@app.command()
+@app.command(
+    rich_help_panel=PANEL_BUILD,
+    short_help="Make the .deb or .rpm of this machine, at the tag of YUNETA_VERSION.",
+)
 def package(
     jobs: int = typer.Option(
         default_jobs(), "--jobs", "-j", min=1,
@@ -2706,7 +2760,10 @@ def version_callback(value: bool):
         raise typer.Exit()
 
 
-@app.command()
+@app.command(
+    rich_help_panel=PANEL_ABOUT,
+    short_help="Print the version of this CLI, and say when the SDK checkout or PyPI has a newer one.",
+)
 def version():
     """
     Print the version of this CLI. Then, on stderr, the version of the CLI in
