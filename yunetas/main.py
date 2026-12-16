@@ -337,7 +337,7 @@ def build(
     setup_yuneta_environment(False)
 
     if include_sdk:
-        process_build_command(DIRECTORIES, ["make", make_jobs, "install"])
+        process_build_command(DIRECTORIES, ["make", make_jobs, "install"], configure_missing=True)
 
     for project in selected_projects:
         yunos_dir = project_yunos_dir(project)
@@ -2179,7 +2179,7 @@ def test(
     stale_config = config_changed_since_init()
     for line in stale_config:
         print(line)
-    process_build_command(DIRECTORIES, ["make", make_jobs, "install"])
+    process_build_command(DIRECTORIES, ["make", make_jobs, "install"], configure_missing=True)
     if clean:
         process_build_command(["."], ["make", "clean"])
     ret = process_build_command(["."], ["make", make_jobs, "install"])
@@ -2578,7 +2578,7 @@ def build_sdk_from_scratch(jobs):
         for dir_path in failed:
             print(f"  [red]-[/red] {dir_path}")
         raise typer.Exit(code=1)
-    process_build_command(DIRECTORIES, ["make", f"-j{jobs}", "install"])
+    process_build_command(DIRECTORIES, ["make", f"-j{jobs}", "install"], configure_missing=True)
 
 
 def run_package_builder(t):
@@ -4704,13 +4704,20 @@ def process_directories(directories: List[str]):
     return failed
 
 
-def process_build_command(directories: List[str], command: List[str]):
+def process_build_command(directories: List[str], command: List[str], configure_missing: bool = False):
     """
     Process build commands (e.g., ["make", "install"], ["ninja", "clean"]) in specified directories.
 
     Args:
         directories (List[str]): List of directories to process.
         command (List[str]): The build command to execute as a list (e.g., ["make", "install"]).
+        configure_missing (bool): a module with a CMakeLists.txt and no build
+            directory is configured first, as `yunetas init` does, and then
+            built. That is a module that came after the last init (a new yuno
+            pulled in). Without it, the module is skipped with a yellow line:
+            up to CLI 1.7.1 the build always skipped it, and the package of a
+            deploy center that builds with `yunetas build` left the new yuno
+            out (program_runner, SDK 7.34.31).
     """
 
     ret = 0
@@ -4735,6 +4742,17 @@ def process_build_command(directories: List[str], command: List[str]):
                 continue
 
             build_dir = dir_path / "build"
+            if not build_dir.is_dir() and configure_missing:
+                print(f"[yellow]{dir_path} has no build directory: it came after the last "
+                      f"'yunetas init'. Configuring it as init does.[/yellow]")
+                failed = process_directories([str(dir_path)])
+                if failed or not build_dir.is_dir():
+                    print(f"[red]Error: cmake did not configure {dir_path}: read the error above.[/red]")
+                    raise typer.Exit(code=1)
+                final_messages.append(
+                    f"[yellow]{dir_path} had no build directory (a module newer than the last "
+                    f"'yunetas init'): configured and built.[/yellow]"
+                )
             if build_dir.is_dir():
                 print(f"[cyan]Processing build directory: {build_dir}[/cyan]")
                 try:

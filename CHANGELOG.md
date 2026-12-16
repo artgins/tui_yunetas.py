@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 1.7.2 -- 16-Dec-2026
+- **`yunetas build` configures a new module.** A module of the SDK with a
+  `CMakeLists.txt` and no build directory came after the last
+  `yunetas init`: a new yuno that a pull brought in. `build`, `test` and
+  `package` now configure it first, as `init` does (the compiler and the
+  build type of the `.config`), and then build it. A cmake that fails
+  stops the build with an error. Up to 1.7.1 the build skipped the module
+  with a yellow line. So the package that a deploy center built after a
+  pull of SDK 7.34.32 left out the new yuno `program_runner`. `clean` and
+  the projects do as before: a project with no build directory is still an
+  error that asks for `yunetas init <project>`.
+
 ## 1.7.1 -- 12-Dec-2026
 - **`yunetas node-marks show|set|reset`: the marks of this node.** A mark
   changes what the packages, the agents and this CLI do on one node, and it

@@ -210,6 +210,14 @@ exits with `1` when it refused or failed a repository.
 3. `yunetas build`, when the SDK changed. When only projects changed, it is
    `yunetas build <project>...`.
 
+A pull can bring a new module: a directory of the SDK with a
+`CMakeLists.txt` and no build directory yet, such as a new yuno in
+`yunos/c/`. Since 1.7.2, `yunetas build`, `yunetas test` and `yunetas
+package` configure such a module first, as `yunetas init` does, and then
+build it. A cmake that fails stops the build. Up to 1.7.1 the build skipped
+the module with a yellow line, and a package built after a pull left the
+new yuno out.
+
 
 # The .config of the SDK
 

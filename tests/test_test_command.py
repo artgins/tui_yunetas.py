@@ -16,7 +16,7 @@ runner = CliRunner()
 def calls(monkeypatch, tmp_path):
     seen = []
 
-    def fake(directories, command):
+    def fake(directories, command, configure_missing=False):
         seen.append((list(directories), list(command)))
         return 0
 
