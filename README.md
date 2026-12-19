@@ -461,6 +461,19 @@ stacking a new one; `--no-snap` to skip), then runs `create=1`, then
 `deactivate-snap` triggers `restart_nodes()` on the agent. Preview the steps
 with `-n`.
 
+With `--check-after N` (CLI 1.7.3, SDK 7.34.40), it then waits `N` seconds
+and asks the agent whether the deploy went well (`check-yunos`, counting
+from the start of the run). Each yuno that is not ok is printed with its
+verdict (`not running`, `wrong release`, `not playing`, `restarted`), and
+the exit code is 1:
+
+```bash
+yunetas upgrade-yunos -y --check-after 30
+```
+
+An older agent has no `check-yunos`: the CLI says that the check is not
+available, and the exit code stays 0.
+
 A row that the agent marks `already registered, pending promotion
 (deactivate-snap): create-yuno ...` (a `create=1` of an earlier run that was
 never promoted, SDK 7.25.5 and later) is counted apart. It needs no

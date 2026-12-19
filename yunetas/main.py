@@ -1367,6 +1367,11 @@ def upgrade_yunos(
     dry_run: bool = typer.Option(
         False, "--dry-run", "-n", help="Print the agent commands without running them."
     ),
+    check_after: Optional[int] = typer.Option(
+        None, "--check-after", min=0,
+        help="Seconds to wait after the promotion, then ask the agent whether the deploy went well "
+             "(check-yunos, SDK 7.34.40+). The exit code is 1 when a yuno is not ok."
+    ),
 ):
     """
     Promote freshly installed binaries/configs to primary on an agent (the local one by default).
@@ -1390,7 +1395,13 @@ def upgrade_yunos(
          reload), promoting the newest release of every yuno. An agent of
          SDK 7.28.11 or later restarts only the yunos whose launch changed;
          an older one SIGKILLs and restarts every yuno of the node.
+      6. With --check-after N: wait N seconds, then check-yunos with since=
+         the start of this run. Each yuno that is not ok is printed with its
+         verdict (not running, wrong release, not playing, restarted), and
+         the exit code is 1. An agent older than SDK 7.34.40 has no
+         check-yunos: the check is said to be not available.
     """
+    started_at = int(time.time())
     ycommand = ycommand_path()
     if not ycommand:
         print("[red]Error: ycommand not found in PATH.[/red]")
@@ -1487,9 +1498,72 @@ def upgrade_yunos(
         raise typer.Exit(code=1)
 
     if dry_run:
+        if check_after is not None:
+            print(f"[cyan]>> wait {check_after} s, then ycommand -c 'check-yunos since={started_at}'[/cyan]")
+            print("   [dim](dry-run, not executed)[/dim]")
         print("[yellow]upgrade-yunos dry-run: nothing was run on the agent.[/yellow]")
         return
     print("[green]upgrade-yunos done: new releases promoted, their yunos restarted.[/green]")
+
+    # 6) check-yunos after a wait: whether the deploy went well.
+    if check_after is not None:
+        print(f"Waiting {check_after} s for the yunos to come up...")
+        time.sleep(check_after)
+        if check_yunos_after_upgrade(ycommand, url, started_at) is False:
+            raise typer.Exit(code=1)
+
+
+def ask_check_yunos(ycommand, url, since):
+    """
+    The stdout of `ycommand -c '*check-yunos since=<since>'` (the data as
+    json), or None when ycommand cannot run (said).
+    """
+    cmd = [ycommand] + ycmd_conn_flags(url)
+    cmd += ["-c", f"*check-yunos since={since}"]
+    print(f"[cyan]>> ycommand -c 'check-yunos since={since}'[/cyan]")
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"[red]   ERROR: {e}[/red]")
+        return None
+    return res.stdout or ""
+
+
+def check_yunos_after_upgrade(ycommand, url, since):
+    """
+    Step 6 of upgrade-yunos: ask the agent whether the deploy went well
+    (check-yunos, SDK 7.34.40+), counting the opens of each yuno after
+    `since`. True when every yuno is ok, False when one is not (each such
+    yuno printed), None when the agent cannot say (said).
+    """
+    out = ask_check_yunos(ycommand, url, since)
+    if out is None:
+        return None
+    text = _ANSI_RE.sub("", out)
+    if "command not available" in text:
+        print("[yellow]   The agent has no check-yunos (it comes with SDK 7.34.40): "
+              "the check is not available.[/yellow]")
+        return None
+    try:
+        data = _parse_leading_json(text)
+    except (ValueError, json.JSONDecodeError):
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("yunos"), list):
+        print(f"[red]   ERROR: check-yunos gave no data: {escape(text.strip()[:300])}[/red]")
+        return None
+    for row in data["yunos"]:
+        if row.get("verdict") != "ok":
+            print(f"[red]   {row.get('id')} {row.get('yuno_role')}^{row.get('yuno_name')} "
+                  f"({row.get('realm_id')}): {row.get('verdict')}, release "
+                  f"{row.get('running_release') or '-'} (expected {row.get('expected_release')}), "
+                  f"restarts {row.get('restarts')}[/red]")
+    counts = data.get("counts") or {}
+    summary = ", ".join(f"{k} {v}" for k, v in counts.items() if v)
+    if data.get("all_ok"):
+        print(f"[green]   check-yunos: {data.get('checked')} yunos, all ok.[/green]")
+        return True
+    print(f"[red]   check-yunos: {data.get('checked')} yunos, NOT all ok: {summary}.[/red]")
+    return False
 
 
 def _create_new_yuno_rows(ycommand, url, dry_run, to_create, registered):

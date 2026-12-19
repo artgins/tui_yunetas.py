@@ -1,6 +1,15 @@
 # **Changelog**
 
-## Unreleased
+## 1.7.3 -- 19-Dec-2026
+- **`yunetas upgrade-yunos --check-after N` says whether the deploy went
+  well.** After the promotion it waits `N` seconds and asks the agent
+  `check-yunos` (SDK 7.34.40), counting from the start of the run. Each yuno
+  that is not ok is printed with its verdict (`not running`, `wrong
+  release`, `not playing`, `restarted`), and the exit code is 1. An agent
+  older than 7.34.40 has no `check-yunos`: the CLI says that the check is not
+  available, and the exit code stays 0. With `-n` it prints the check and
+  runs nothing. The deploy center asks the same command, so there is one
+  check and not two (proposal E of the closed system of the deploy center).
 - **`yunetas node-marks` no longer says that agent22 shows the mark
   `development-machine` in its card.** Since SDK 7.34.39 the card of agent22
   does not say it: the deploy center keeps the kind of each node. The mark

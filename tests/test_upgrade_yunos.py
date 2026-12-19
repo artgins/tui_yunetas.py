@@ -113,5 +113,70 @@ class UpgradeYunosTest(unittest.TestCase):
         self.assertNotIn("nodes restarted", result.output)
 
 
+class CheckAfterTest(unittest.TestCase):
+    """--check-after: wait, then check-yunos since the start of the run"""
+
+    def setUp(self):
+        self.saved = {
+            name: getattr(main, name)
+            for name in ("run_ycommand", "ycommand_path", "active_snap_name", "snap_exists", "ask_check_yunos")
+        }
+        main.ycommand_path = lambda: "/usr/bin/true"
+        main.active_snap_name = lambda ycommand, url: None
+        main.snap_exists = lambda ycommand, url, name: False
+        self.asked_since = []
+
+    def tearDown(self):
+        for name, value in self.saved.items():
+            setattr(main, name, value)
+
+    def run_with(self, answer, extra=()):
+        def ask(ycommand, url, since):
+            self.asked_since.append(since)
+            return answer
+        main.ask_check_yunos = ask
+        main.run_ycommand = FakeAgent([CREATE]).run_ycommand
+        return CliRunner().invoke(main.app, ["upgrade-yunos", "-y", "--no-snap", "--check-after", "0", *extra])
+
+    @staticmethod
+    def answer(rows):
+        counts = {}
+        for row in rows:
+            counts[row["verdict"]] = counts.get(row["verdict"], 0) + 1
+        return json.dumps({
+            "all_ok": all(row["verdict"] == "ok" for row in rows),
+            "checked": len(rows), "counts": counts, "yunos": rows,
+        })
+
+    def test_all_ok(self):
+        rows = [{"id": "1", "yuno_role": "gate", "yuno_name": "one", "realm_id": "r", "verdict": "ok"}]
+        result = self.run_with(self.answer(rows))
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("all ok", result.output)
+        self.assertEqual(len(self.asked_since), 1)
+
+    def test_a_yuno_restarted_fails(self):
+        rows = [
+            {"id": "1", "yuno_role": "gate", "yuno_name": "one", "realm_id": "r", "verdict": "ok"},
+            {"id": "2", "yuno_role": "gate", "yuno_name": "two", "realm_id": "r", "verdict": "restarted",
+             "running_release": "1.2.0-1", "expected_release": "1.2.0-1", "restarts": 2},
+        ]
+        result = self.run_with(self.answer(rows))
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("restarted", result.output)
+        self.assertIn("NOT all ok", result.output)
+
+    def test_old_agent_says_not_available(self):
+        result = self.run_with("ERROR -1: C_AGENT^agent: command not available: 'check-yunos'.")
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("has no check-yunos", result.output)
+
+    def test_dry_run_asks_no_check(self):
+        result = self.run_with("{}", extra=("-n",))
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn("check-yunos since=", result.output)
+        self.assertEqual(self.asked_since, [])
+
+
 if __name__ == "__main__":
     unittest.main()
