@@ -1,6 +1,10 @@
 # **Changelog**
 
 ## Unreleased
+- **`yunetas node-marks` no longer says that agent22 shows the mark
+  `development-machine` in its card.** Since SDK 7.34.39 the card of agent22
+  does not say it: the deploy center keeps the kind of each node. The mark
+  still makes agent22 refuse to give packages.
 
 ## 1.7.2 -- 16-Dec-2026
 - **`yunetas build` configures a new module.** A module of the SDK with a

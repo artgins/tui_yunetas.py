@@ -3304,7 +3304,7 @@ NODE_MARKS = {
         "where": f"{AGENT22_JSON}: \"global\": {{\"{DEVELOPMENT_MACHINE_KEY}\": true}}",
         "what": "This node is a development machine. agent22 gives no packages "
                 "(list-built-packages, read-built-package, build-package and "
-                "build-package-status refuse) and says so in its card, upgrade-agent and "
+                "build-package-status refuse), upgrade-agent and "
                 "'yunetas restart-agents' keep no copy of an old agent, and 'yunetas "
                 "package' copies nothing into the store of packages.",
         "is_set": lambda: bool(is_development_machine()),
