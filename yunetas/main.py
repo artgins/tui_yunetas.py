@@ -3553,9 +3553,16 @@ def install_stored_package(
               "of the install goes in their directory.[/red]")
         raise typer.Exit(code=1)
     if not os.access(INSTALL_PROGRAM, os.X_OK):
-        print(f"[red]Error: this node has no {INSTALL_PROGRAM}: its package is 7.31.29 or "
-              f"before. Upgrade the package by hand once (install.sh, or apt-get/dnf install "
-              f"as root).[/red]")
+        if node_builds_from_source():
+            # The package of its setup brings no newer program: its checkout does (SDK 7.34.51+)
+            print(f"[red]Error: this node has no {INSTALL_PROGRAM}. It builds from source, so it "
+                  f"gets the program from its checkout, as root: "
+                  f"sudo {os.path.join(SOURCE_NODE_DIR, 'packages', 'install-yuneta-package-installer.sh')}"
+                  f"[/red]")
+        else:
+            print(f"[red]Error: this node has no {INSTALL_PROGRAM}: its package is 7.31.29 or "
+                  f"before. Upgrade the package by hand once (install.sh, or apt-get/dnf install "
+                  f"as root).[/red]")
         raise typer.Exit(code=1)
 
     if os.sep in package:

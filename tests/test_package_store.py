@@ -248,3 +248,15 @@ def test_without_the_program_it_is_refused(store, sudo):
     r = runner.invoke(m.app, ["install-stored-package", P20, "-y"])
     assert r.exit_code == 1
     assert "7.31.29 or before" in out(r)
+
+
+def test_without_the_program_a_source_node_is_told_the_script(store, sudo, monkeypatch):
+    put(store, P20, "7.34.20-1")
+    os.remove(store.program)
+    monkeypatch.setattr(m, "node_builds_from_source", lambda: True)
+    (store.tmp / "allow").write_text("the reason")
+    r = runner.invoke(m.app, ["install-stored-package", P20, "-y"])
+    assert r.exit_code == 1
+    assert "packages/install-yuneta-package-installer.sh" in out(r)
+    assert "7.31.29" not in out(r)
+    assert sudo.calls == []

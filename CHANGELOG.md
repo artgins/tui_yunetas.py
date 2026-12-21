@@ -1,5 +1,13 @@
 # **Changelog**
 
+## 1.7.6 -- 21-Dec-2026
+- **`yunetas install-stored-package` names the script on a node that builds
+  from source.** When `/usr/libexec/yuneta/install-package` is missing on
+  such a node, it says to run `packages/install-yuneta-package-installer.sh`
+  of the checkout as root (SDK 7.34.51+). Up to now it said to upgrade the
+  package by hand, but the package of the setup of a source node brings no
+  newer program.
+
 ## 1.7.5 -- 21-Dec-2026
 - **`yunetas delete-gui --fqdn <vhost>` deletes a SPA of a node through
   its agent:** `/yuneta/gui/<fqdn>/`, its previous versions and an upload
