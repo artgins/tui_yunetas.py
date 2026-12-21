@@ -257,6 +257,6 @@ def test_without_the_program_a_source_node_is_told_the_script(store, sudo, monke
     (store.tmp / "allow").write_text("the reason")
     r = runner.invoke(m.app, ["install-stored-package", P20, "-y"])
     assert r.exit_code == 1
-    assert "packages/install-yuneta-package-installer.sh" in out(r)
+    assert "packages/install-yuneta-root-programs.sh" in out(r)
     assert "7.31.29" not in out(r)
     assert sudo.calls == []

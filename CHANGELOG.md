@@ -1,5 +1,12 @@
 # **Changelog**
 
+## 1.7.7 -- 21-Dec-2026
+- `yunetas install-stored-package` on a node that builds from source and has
+  no `/usr/libexec/yuneta/install-package` names
+  `packages/install-yuneta-root-programs.sh`, the one script of SDK 7.34.52
+  that installs every program of root of such a node.
+  `install-yuneta-package-installer.sh` of 1.7.6 (SDK 7.34.51) is gone.
+
 ## 1.7.6 -- 21-Dec-2026
 - **`yunetas install-stored-package` names the script on a node that builds
   from source.** When `/usr/libexec/yuneta/install-package` is missing on
