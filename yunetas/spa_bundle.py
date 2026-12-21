@@ -15,6 +15,7 @@ bundle over 512 MiB.
 Stdlib only, like the agent tools.
 """
 
+import fnmatch
 import hashlib
 import os
 import stat
@@ -41,20 +42,47 @@ def fqdn_problem(fqdn):
     return None
 
 
-def dist_entries(dist):
+def is_excluded(rel, excludes):
+    """
+    Does a pattern of `excludes` match `rel`, a path relative to dist/? A
+    pattern of fnmatch matches the whole path ('assets/old') or the last
+    name of it ('*.map' leaves out every source map, at any depth).
+    """
+    name = os.path.basename(rel)
+    for pattern in excludes or ():
+        if fnmatch.fnmatchcase(rel, pattern) or fnmatch.fnmatchcase(name, pattern):
+            return True
+    return False
+
+
+def dist_entries(dist, excludes=(), excluded=None):
     """
     (files, problems) of the directory `dist`: the paths of its regular
     files and directories relative to `dist`, sorted, and one line for each
     entry the agent refuses or tar cannot carry (a symbolic link, a socket,
-    a fifo, a device). The walk does not follow links.
+    a fifo, a device). The walk does not follow links. An entry that a
+    pattern of `excludes` matches (is_excluded()) is left out, a directory
+    with all it holds, and its path goes to the list `excluded`.
     """
     files = []
     problems = []
     for root, dirs, names in os.walk(dist, followlinks=False):
-        dirs.sort()
+        kept_dirs = []
+        for name in dirs:
+            rel = os.path.relpath(os.path.join(root, name), dist)
+            if is_excluded(rel, excludes):
+                if excluded is not None:
+                    excluded.append(rel)
+            else:
+                kept_dirs.append(name)
+        dirs[:] = sorted(kept_dirs)
         for name in sorted(dirs + names):
             path = os.path.join(root, name)
             rel = os.path.relpath(path, dist)
+            if name in names and is_excluded(rel, excludes):
+                if excluded is not None:
+                    excluded.append(rel)
+                continue
             mode = os.lstat(path).st_mode
             if stat.S_ISLNK(mode):
                 problems.append("%s: a symbolic link (the agent refuses a bundle with one)" % rel)

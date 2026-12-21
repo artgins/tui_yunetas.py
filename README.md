@@ -518,8 +518,10 @@ it too:
 ```shell
 npm run build
 yunetas publish-gui dist --fqdn app.example.com --node prod
+yunetas publish-gui dist --fqdn app.example.com --exclude '*.map' --node prod
 yunetas list-guis --node prod
 yunetas rollback-gui --fqdn app.example.com --node prod
+yunetas delete-gui --fqdn old.example.com --node prod
 ```
 
 `publish-gui` does these steps:
@@ -527,6 +529,7 @@ yunetas rollback-gui --fqdn app.example.com --node prod
 1. It checks the fqdn (`a-z`, `0-9`, `.` and `-`, 200 bytes at most) and
    the directory. A symbolic link or a special file in the directory is
    refused here, before anything is sent, because the agent refuses it.
+   What `--exclude` matches is left out first (CLI 1.7.5).
 2. It makes a tar.gz of the directory in a private temporary directory, with
    its sha256. A bundle over 512 MiB is refused. The temporary directory is
    removed at the end.
@@ -542,11 +545,25 @@ last 3 old versions. If a part fails, the command stops with exit code 1,
 and the SPA in place does not change. Run the command again: it starts
 from the first part.
 
+`--exclude <pattern>` leaves out each entry whose path, or last name, the
+pattern of `fnmatch` matches. `--exclude '*.map'` leaves out the source maps
+at any depth, and `--exclude assets/old` leaves out a directory with what it
+holds. Give `--exclude` once for each pattern.
+
 `rollback-gui` puts the previous version back. What was in place becomes the
 newest previous version, so a second `rollback-gui` goes forward again.
 `list-guis` gives each SPA of the node, the time of its last change, the
-number of its previous versions, and an upload in progress. An agent older
+number of its previous versions, and an upload in progress. With an agent
+of SDK 7.34.50 or newer, it also names the files of the web server that
+serve each one, or says `not served by the web server`. An agent older
 than 7.34.48 has none of these commands, and the CLI says so.
+
+`delete-gui` (CLI 1.7.5, SDK 7.34.50+) deletes `/yuneta/gui/<fqdn>/`, its
+previous versions and an upload in progress. There is no way back: to have
+the SPA again, publish it again. It shows the SPA as `list-guis` sees it,
+then asks (`-y` asks nothing, `-n` runs nothing). The agent refuses while a
+vhost of the web server serves the directory. Delete the vhost first, with
+`delete-webserver-conf` of the agent, or give `--force`.
 
 
 # Remote nodes

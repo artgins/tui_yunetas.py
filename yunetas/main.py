@@ -1602,11 +1602,12 @@ def _create_new_yuno_rows(ycommand, url, dry_run, to_create, registered):
 #--------------------------------------------------#
 #   The SPAs of a node
 #
-#   upload-gui, rollback-gui and list-guis of the agent (SDK 7.34.48+):
-#   a SPA is published through the agent, with no rsync and no SSH, so a
-#   sealed node takes it too. The agent takes the bundle in parts, checks
-#   its sha256, unpacks it beside /yuneta/gui/<fqdn> and exchanges the two
-#   directories in one step, keeping the last 3 versions.
+#   upload-gui, rollback-gui and list-guis of the agent (SDK 7.34.48+),
+#   delete-gui (SDK 7.34.50+): a SPA is published through the agent, with
+#   no rsync and no SSH, so a sealed node takes it too. The agent takes the
+#   bundle in parts, checks its sha256, unpacks it beside /yuneta/gui/<fqdn>
+#   and exchanges the two directories in one step, keeping the last 3
+#   versions.
 #--------------------------------------------------#
 SPA_PART_MIB_DEFAULT = 8
 SPA_PART_MIB_MAX = 64
@@ -1635,12 +1636,30 @@ def spa_agent_url(node, url, tunnel):
     return conn.url
 
 
-def say_spa_command_failed(command, out):
+def say_spa_command_failed(command, out, sdk="7.34.48"):
     """The answer of a SPA command that failed, and a hint when the agent is too old."""
     if out:
         print(f"[dim]{escape(out)}[/dim]")
     if "command not available" in (out or ""):
-        print(f"[yellow]The agent has no {command}: it needs SDK 7.34.48 or newer.[/yellow]")
+        print(f"[yellow]The agent has no {command}: it needs SDK {sdk} or newer.[/yellow]")
+
+
+def spa_served_by_text(row):
+    """
+    Which files of the web server serve a SPA (list-guis, SDK 7.34.50+), or
+    "" when the agent does not say it.
+    """
+    served_by = row.get("served_by")
+    if not isinstance(served_by, list):
+        return ""
+    if not served_by:
+        return "not served by the web server"
+    names = []
+    for user in served_by:
+        name = user.get("name") if isinstance(user, dict) else None
+        if name and name not in names:
+            names.append(name)
+    return "served by " + ", ".join(names)
 
 
 def spa_target_text(node, url):
@@ -1663,6 +1682,11 @@ def publish_gui(
         SPA_PART_MIB_DEFAULT, "--part-size", min=1, max=SPA_PART_MIB_MAX,
         help="MiB of each part of the bundle."
     ),
+    exclude: Optional[List[str]] = typer.Option(
+        None, "--exclude", "-x",
+        help="Leave out what matches this pattern of fnmatch: the path relative to the directory, "
+             "or the last name of it ('*.map'). Give it again for more patterns."
+    ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before publishing."),
     url: Optional[str] = typer.Option(
         None, "--url", "-u", help="ycommand url (default: ws://127.0.0.1:1991)."
@@ -1683,7 +1707,8 @@ def publish_gui(
 
       1. Check the fqdn (a-z, 0-9, '.' and '-', 200 bytes at most) and the
          directory: a symbolic link or a special file in it is refused
-         here, as the agent would refuse it.
+         here, as the agent would refuse it. What --exclude matches is left
+         out first ('--exclude "*.map"': no source maps).
       2. Make a tar.gz of the directory in a private temporary directory,
          with its sha256. A bundle over 512 MiB is refused.
       3. Ask for confirmation (skip it with --yes).
@@ -1709,7 +1734,8 @@ def publish_gui(
         print(f"[red]Error: '{escape(str(dist))}' is not a directory.[/red]")
         raise typer.Exit(code=1)
 
-    files, problems = spa_bundle.dist_entries(str(dist))
+    excluded = []
+    files, problems = spa_bundle.dist_entries(str(dist), exclude or (), excluded)
     if problems:
         print(f"[red]Error: these entries of '{escape(str(dist))}' cannot be published:[/red]")
         for line in problems[:20]:
@@ -1737,7 +1763,10 @@ def publish_gui(
         part_bytes = part_size * 1024 * 1024
         offsets = spa_bundle.part_offsets(size, part_bytes)
         target = spa_target_text(node, url)
-        print(f"[cyan]{nfiles} file(s) of '{escape(str(dist))}': a bundle of "
+        left_out = ""
+        if excluded:
+            left_out = f" ({len(excluded)} {'entry' if len(excluded) == 1 else 'entries'} left out by --exclude)"
+        print(f"[cyan]{nfiles} file(s) of '{escape(str(dist))}'{left_out}: a bundle of "
               f"{spa_bundle.size_text(size)} in {len(offsets)} part(s), sha256 {sha256}[/cyan]")
 
         if not dry_run and not yes:
@@ -1825,9 +1854,91 @@ def rollback_gui(
 
 
 @app.command(
+    name="delete-gui",
+    rich_help_panel=PANEL_DEPLOY,
+    short_help="Delete a SPA of a node and its previous versions, through its agent.",
+)
+def delete_gui(
+    fqdn: str = typer.Option(..., "--fqdn", "-f", help="The vhost (/yuneta/gui/<fqdn> of the node)."),
+    force: bool = typer.Option(
+        False, "--force", help="Delete it although a vhost of the web server still serves it."
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before deleting."),
+    url: Optional[str] = typer.Option(
+        None, "--url", "-u", help="ycommand url (default: ws://127.0.0.1:1991)."
+    ),
+    node: Optional[str] = typer.Option(
+        None, "--node", "-N", help="Registered node to act on (see 'yunetas list-nodes')."
+    ),
+    tunnel: bool = typer.Option(
+        False, "--tunnel", help="Force the node's SSH tunnel even if it also has a url."
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", "-n", help="Show the SPA and print the agent command without running it."
+    ),
+):
+    """
+    Delete a SPA of a node, with the command delete-gui of the agent (SDK
+    7.34.50+): /yuneta/gui/<fqdn>, its previous versions, and an upload in
+    progress. There is no way back: to have it again, publish it again.
+
+    The agent refuses while a vhost of the web server serves the directory
+    (a root or an alias in it). Delete the vhost first
+    (delete-webserver-conf of the agent), or give --force. Before asking,
+    the command shows the SPA as list-guis sees it.
+    """
+    ycommand = ycommand_path()
+    if not ycommand:
+        print("[red]Error: ycommand not found in PATH.[/red]")
+        raise typer.Exit(code=1)
+    problem = spa_bundle.fqdn_problem(fqdn)
+    if problem:
+        print(f"[red]Error: --fqdn {escape(problem)}.[/red]")
+        raise typer.Exit(code=1)
+    target = spa_target_text(node, url)
+    url = spa_agent_url(node, url, tunnel)
+
+    ok, out = run_ycommand(ycommand, url, "list-guis", echo_output=False)
+    try:
+        rows = _parse_leading_json(out) if ok else None
+    except (ValueError, json.JSONDecodeError):
+        rows = None
+    if isinstance(rows, list):
+        row = next((r for r in rows if isinstance(r, dict) and r.get("fqdn") == fqdn), None)
+        if row:
+            mtime = row.get("mtime")
+            when = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M") if isinstance(mtime, int) else "?"
+            line = f"{fqdn}: published {when}, previous {row.get('previous', 0)}"
+            served = spa_served_by_text(row)
+            if served:
+                line += f", {served}"
+            print(f"[cyan]{escape(line)}[/cyan]")
+        else:
+            print(f"[yellow]list-guis does not show {escape(fqdn)} in place: the agent removes what "
+                  f"is left of it, if anything.[/yellow]")
+
+    if not dry_run and not yes:
+        if not typer.confirm(f"Delete the SPA {fqdn} and its previous versions on {target}? "
+                             f"There is no way back.", default=False):
+            print("[yellow]Aborted: nothing changed.[/yellow]")
+            raise typer.Exit(code=1)
+    command = f"delete-gui fqdn={fqdn}" + (" force=1" if force else "")
+    ok, out = run_ycommand(ycommand, url, command, dry_run, echo_output=False)
+    if dry_run:
+        return
+    if not ok:
+        say_spa_command_failed("delete-gui", out, sdk="7.34.50")
+        if "force=1" in (out or ""):
+            print("[yellow]Delete the vhost first, or give --force.[/yellow]")
+        print("[red]Error: delete-gui failed.[/red]")
+        raise typer.Exit(code=1)
+    print(f"[green]{escape(ycommand_comment(out))}[/green]")
+
+
+@app.command(
     name="list-guis",
     rich_help_panel=PANEL_DEPLOY,
-    short_help="The SPAs of a node: when each one was published, its previous versions.",
+    short_help="The SPAs of a node: when each was published, its previous versions, its vhosts.",
 )
 def list_guis(
     url: Optional[str] = typer.Option(
@@ -1844,7 +1955,9 @@ def list_guis(
     The SPAs of a node, with the command list-guis of the agent (SDK
     7.34.48+): each directory /yuneta/gui/<fqdn>, the time of its last
     change, the number of its previous versions, and the bytes of an upload
-    in progress.
+    in progress. With an agent of SDK 7.34.50+, also the files of the web
+    server whose root serves it, or "not served by the web server": a
+    directory that no vhost serves is a candidate for 'yunetas delete-gui'.
     """
     ycommand = ycommand_path()
     if not ycommand:
@@ -1871,6 +1984,9 @@ def list_guis(
         uploading = r.get("uploading") or 0
         if uploading:
             line += f"  uploading {spa_bundle.size_text(uploading)}"
+        served = spa_served_by_text(r)
+        if served:
+            line += f"  {served}"
         print(escape(line))
 
 
@@ -3827,7 +3943,7 @@ EXTENDED_HELP_GROUPS = [
     ("Projects", ["clone-project", "register-project", "unregister-project", "list-projects"]),
     ("Deploy targets", ["register-node", "unregister-node", "list-nodes"]),
     ("Deploy", ["sync", "sync-binaries", "sync-configs", "upgrade-yunos", "set-start-priorities"]),
-    ("SPAs", ["publish-gui", "rollback-gui", "list-guis"]),
+    ("SPAs", ["publish-gui", "rollback-gui", "delete-gui", "list-guis"]),
     ("This node", ["restart-agents", "list-stored-packages", "install-stored-package", "node-marks"]),
     ("Misc", ["version"]),
 ]

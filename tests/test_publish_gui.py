@@ -1,5 +1,6 @@
 #
-#   Tests of `yunetas publish-gui`, `rollback-gui` and `list-guis`
+#   Tests of `yunetas publish-gui`, `rollback-gui`, `delete-gui` and
+#   `list-guis`
 #
 #   The bundle is made for real, in a temporary directory. The agent is not
 #   reached: run_ycommand() is replaced by a fake that records each command
@@ -88,6 +89,21 @@ def test_dist_entries_refuse_a_link_and_a_fifo(tmp_path):
     assert not any(f.startswith("dirlink") for f in files)
 
 
+def test_dist_entries_exclude(tmp_path):
+    dist = make_dist(tmp_path)
+    (dist / "assets" / "app.js.map").write_text("{}")
+    (dist / "index.html.map").write_text("{}")
+    (dist / "assets" / "img" / "old").mkdir()
+    (dist / "assets" / "img" / "old" / "a.svg").write_text("<svg/>")
+    (dist / "assets" / "img" / "old" / "link").symlink_to("/etc/passwd")
+    excluded = []
+    files, problems = spa_bundle.dist_entries(str(dist), ["*.map", "assets/img/old"], excluded)
+    assert problems == []      # the link is in what is left out
+    assert sorted(excluded) == ["assets/app.js.map", "assets/img/old", "index.html.map"]
+    assert not any(f.endswith(".map") or f.startswith("assets/img/old") for f in files)
+    assert "assets/img/logo.svg" in files
+
+
 def test_bundle_holds_the_files_with_no_owner(tmp_path):
     dist = make_dist(tmp_path)
     files, _ = spa_bundle.dist_entries(str(dist))
@@ -133,12 +149,13 @@ UPLOAD_RE = re.compile(
 
 
 class FakeAgent:
-    def __init__(self, fail_at=None, list_answer=None):
+    def __init__(self, fail_at=None, list_answer=None, delete_answer=None):
         self.asked = []
         self.parts = []
         self.dry = []
         self.fail_at = fail_at
         self.list_answer = list_answer
+        self.delete_answer = delete_answer
 
     def run_ycommand(self, ycommand, url, cmd_str, dry_run=False, timeout=300, echo_output=True):
         self.asked.append(cmd_str)
@@ -161,6 +178,11 @@ class FakeAgent:
             return True, "yuneta_agent^x: rollback-gui app.example.com: the previous version in place"
         if cmd_str == "list-guis":
             return True, json.dumps(self.list_answer or []) + "\nyuneta_agent^x: N SPAs"
+        if cmd_str.startswith("delete-gui"):
+            if self.delete_answer:
+                return self.delete_answer
+            return True, ('{"fqdn": "app.example.com"}\nyuneta_agent^x: delete-gui app.example.com: '
+                          'removed the SPA, 2 previous versions')
         return True, ""
 
 
@@ -240,6 +262,20 @@ def test_publish_refuses_a_directory_with_no_file(tmp_path, agent):
     assert fake.asked == []
 
 
+def test_publish_exclude(tmp_path, agent):
+    fake = agent()
+    dist = make_dist(tmp_path)
+    (dist / "assets" / "app.js.map").write_text("{}")
+    res = publish(dist, "-y", "--exclude", "*.map", "-x", ".well-known")
+    assert res.exit_code == 0, res.output
+    whole = b"".join(d for _, d in fake.parts)
+    with tarfile.open(fileobj=io.BytesIO(whole)) as tar:
+        names = tar.getnames()
+    assert "assets/app.js" in names
+    assert not any(n.endswith(".map") or n.startswith(".well-known") for n in names)
+    assert "2 entries left out by --exclude" in " ".join(res.output.split())
+
+
 def test_publish_asks_and_a_no_sends_nothing(tmp_path, agent):
     fake = agent()
     dist = make_dist(tmp_path)
@@ -276,6 +312,65 @@ def test_list_guis(agent):
     lines = [line.strip() for line in res.output.splitlines() if "example.com" in line]
     assert lines[0].startswith("a.example.com") and "uploading 2.0 KiB" in lines[0]
     assert lines[1].startswith("b.example.com") and "previous 2" in lines[1]
+    assert "served" not in res.output       # an agent before 7.34.50 does not say it
+
+
+def test_list_guis_served_by(agent):
+    agent(list_answer=[
+        {"fqdn": "app.example.com", "mtime": 1700000000, "previous": 1, "uploading": 0,
+         "served_by": [{"name": "conf.d/app.conf", "root": "/yuneta/gui/app.example.com"},
+                       {"name": "conf.d/app.conf", "root": "/yuneta/gui/app.example.com/img/"}]},
+        {"fqdn": "backups", "mtime": 1700000000, "previous": 0, "uploading": 0, "served_by": []},
+    ])
+    res = CliRunner().invoke(main.app, ["list-guis"])
+    assert res.exit_code == 0, res.output
+    lines = [line.strip() for line in res.output.splitlines() if line.strip()]
+    assert lines[0].startswith("app.example.com") and lines[0].endswith("served by conf.d/app.conf")
+    assert lines[1].startswith("backups") and lines[1].endswith("not served by the web server")
+
+
+def test_delete_shows_the_spa_asks_and_deletes(agent):
+    fake = agent(list_answer=[
+        {"fqdn": "app.example.com", "mtime": 1700000000, "previous": 2, "uploading": 0, "served_by": []},
+    ])
+    res = CliRunner().invoke(main.app, ["delete-gui", "--fqdn", "app.example.com"], input="y\n")
+    assert res.exit_code == 0, res.output
+    assert fake.asked == ["list-guis", "delete-gui fqdn=app.example.com"]
+    assert "previous 2, not served by the web server" in " ".join(res.output.split())
+    assert "removed the SPA" in res.output
+
+
+def test_delete_a_no_deletes_nothing(agent):
+    fake = agent(list_answer=[])
+    res = CliRunner().invoke(main.app, ["delete-gui", "--fqdn", "app.example.com"], input="n\n")
+    assert res.exit_code == 1
+    assert fake.asked == ["list-guis"]
+    assert "does not show app.example.com" in res.output
+    assert "nothing changed" in res.output
+
+
+def test_delete_force_and_dry_run(agent):
+    fake = agent(list_answer=[])
+    res = CliRunner().invoke(main.app, ["delete-gui", "--fqdn", "app.example.com", "--force", "-n"])
+    assert res.exit_code == 0, res.output
+    assert fake.asked == ["list-guis", "delete-gui fqdn=app.example.com force=1"]
+    assert fake.dry == [False, True]        # list-guis reads, the delete is not run
+
+
+def test_delete_refused_while_served(agent):
+    agent(list_answer=[], delete_answer=(
+        False, "ERROR -1: yuneta_agent^x: delete-gui app.example.com: the web server serves it: "
+               "[...]. Delete its vhost first (delete-webserver-conf), or force=1"))
+    res = CliRunner().invoke(main.app, ["delete-gui", "--fqdn", "app.example.com", "-y"])
+    assert res.exit_code == 1
+    assert "or give --force" in res.output
+
+
+def test_delete_refuses_a_bad_fqdn(agent):
+    fake = agent()
+    res = CliRunner().invoke(main.app, ["delete-gui", "--fqdn", "../etc", "-y"])
+    assert res.exit_code == 1
+    assert fake.asked == []
 
 
 def test_an_old_agent_is_named(monkeypatch):
@@ -286,3 +381,16 @@ def test_an_old_agent_is_named(monkeypatch):
     res = CliRunner().invoke(main.app, ["list-guis"])
     assert res.exit_code == 1
     assert "SDK 7.34.48 or newer" in res.output
+
+
+def test_an_agent_without_delete_gui_is_named(monkeypatch):
+    def agent_7_34_49(ycommand, url, cmd_str, dry_run=False, timeout=300, echo_output=True):
+        if cmd_str == "list-guis":
+            return True, "[]\nyuneta_agent^x: 0 SPAs"
+        return False, "ERROR -1: C_AGENT^agent: command not available: 'delete-gui'. Try 'help' command."
+    monkeypatch.setattr(main, "run_ycommand", agent_7_34_49)
+    monkeypatch.setattr(main, "ycommand_path", lambda: "/usr/bin/true")
+    res = CliRunner().invoke(main.app, ["delete-gui", "--fqdn", "app.example.com", "-y"])
+    assert res.exit_code == 1
+    assert "SDK 7.34.50 or newer" in res.output
+

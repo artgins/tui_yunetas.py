@@ -1,5 +1,21 @@
 # **Changelog**
 
+## 1.7.5 -- 21-Dec-2026
+- **`yunetas delete-gui --fqdn <vhost>` deletes a SPA of a node through
+  its agent:** `/yuneta/gui/<fqdn>/`, its previous versions and an upload
+  in progress. It shows the SPA first, as `list-guis` sees it, and asks.
+  The agent refuses while a vhost of the web server serves the directory:
+  delete the vhost first, or give `--force`. It needs an agent of SDK
+  7.34.50 or newer, and an older agent is named.
+- **`yunetas publish-gui --exclude <pattern>`** leaves out what the pattern
+  matches, on the path or on the last name (`--exclude '*.map'`). It can be
+  given more than once. Before, a SPA that kept its source maps out had to
+  publish a copy of `dist/` without them.
+- **`yunetas list-guis` names the files of the web server that serve each
+  SPA**, or says `not served by the web server` (an agent of SDK 7.34.50 or
+  newer). A directory of `/yuneta/gui/` that is not a SPA, such as an old
+  directory of backups, shows up that way.
+
 ## 1.7.4 -- 21-Dec-2026
 - **`yunetas publish-gui <dist> --fqdn <vhost>` publishes a SPA through the
   agent.** It replaces the `rsync` of `dist/` to the vhost, so a sealed node
