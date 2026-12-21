@@ -1,5 +1,25 @@
 # **Changelog**
 
+## 1.7.4 -- 21-Dec-2026
+- **`yunetas publish-gui <dist> --fqdn <vhost>` publishes a SPA through the
+  agent.** It replaces the `rsync` of `dist/` to the vhost, so a sealed node
+  with no SSH takes a SPA too. It needs an agent of SDK 7.34.48 or newer
+  (`upload-gui`).
+    - It refuses a bad fqdn, a symbolic link or a special file in the
+      directory, and a bundle over 512 MiB, before anything is sent.
+    - It makes a tar.gz of the directory in a private temporary directory,
+      with its sha256, and sends it in parts of 8 MiB (`--part-size`).
+    - It asks first: `-y` asks nothing, `-n` sends nothing.
+    - A part that fails stops it with exit code 1, and the SPA in place does
+      not change.
+- **`yunetas rollback-gui --fqdn <vhost>`** puts the previous version of a SPA
+  back, and **`yunetas list-guis`** gives the SPAs of a node. All three take
+  `--node`. An agent older than 7.34.48 has none of these commands, and the
+  CLI says so.
+- `yunetas --help` lists them in a group `SPAs`. `list-stored-packages`,
+  `install-stored-package` and `node-marks` move from `Other` to
+  `This node`.
+
 ## 1.7.3 -- 19-Dec-2026
 - **`yunetas upgrade-yunos --check-after N` says whether the deploy went
   well.** After the promotion it waits `N` seconds and asks the agent

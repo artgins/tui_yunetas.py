@@ -8,6 +8,7 @@ from . import cli_update_notice
 from . import git_clone
 from . import git_pull
 from . import sdk_config
+from . import spa_bundle
 from typing import Optional, List
 from pathlib import Path
 import fnmatch
@@ -1596,6 +1597,281 @@ def _create_new_yuno_rows(ycommand, url, dry_run, to_create, registered):
                   "proceeding to promote.[/yellow]")
         else:
             print(f"[green]{upgrade_rows_summary(len(to_create), len(registered))}.[/green]")
+
+
+#--------------------------------------------------#
+#   The SPAs of a node
+#
+#   upload-gui, rollback-gui and list-guis of the agent (SDK 7.34.48+):
+#   a SPA is published through the agent, with no rsync and no SSH, so a
+#   sealed node takes it too. The agent takes the bundle in parts, checks
+#   its sha256, unpacks it beside /yuneta/gui/<fqdn> and exchanges the two
+#   directories in one step, keeping the last 3 versions.
+#--------------------------------------------------#
+SPA_PART_MIB_DEFAULT = 8
+SPA_PART_MIB_MAX = 64
+SPA_PART_TIMEOUT = 600      # seconds, for each part
+
+
+def ycommand_comment(out):
+    """The last line of a ycommand answer, the comment of the agent, with no ANSI."""
+    lines = [line.strip() for line in _ANSI_RE.sub("", out or "").splitlines() if line.strip()]
+    if not lines:
+        return ""
+    return lines[-1]
+
+
+def spa_agent_url(node, url, tunnel):
+    """
+    The url of the agent of a SPA command. With --node, the connection of
+    the node is opened (its tunnel too) and recorded for every ycommand call,
+    and closed when the process exits.
+    """
+    if not node:
+        return url
+    conn = resolve_node_connection(node, url, tunnel).__enter__()
+    atexit.register(conn.__exit__, None, None, None)
+    set_agent_flags(conn)
+    return conn.url
+
+
+def say_spa_command_failed(command, out):
+    """The answer of a SPA command that failed, and a hint when the agent is too old."""
+    if out:
+        print(f"[dim]{escape(out)}[/dim]")
+    if "command not available" in (out or ""):
+        print(f"[yellow]The agent has no {command}: it needs SDK 7.34.48 or newer.[/yellow]")
+
+
+def spa_target_text(node, url):
+    if node:
+        return f"node '{node}'"
+    return url or "the local agent"
+
+
+@app.command(
+    name="publish-gui",
+    rich_help_panel=PANEL_DEPLOY,
+    short_help="Publish the dist/ of a SPA to /yuneta/gui/<fqdn> of a node, through its agent.",
+)
+def publish_gui(
+    dist: Path = typer.Argument(..., help="The directory to publish: the dist/ of the SPA, built."),
+    fqdn: str = typer.Option(
+        ..., "--fqdn", "-f", help="The vhost: the files go to /yuneta/gui/<fqdn> of the node."
+    ),
+    part_size: int = typer.Option(
+        SPA_PART_MIB_DEFAULT, "--part-size", min=1, max=SPA_PART_MIB_MAX,
+        help="MiB of each part of the bundle."
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before publishing."),
+    url: Optional[str] = typer.Option(
+        None, "--url", "-u", help="ycommand url (default: ws://127.0.0.1:1991)."
+    ),
+    node: Optional[str] = typer.Option(
+        None, "--node", "-N", help="Registered node to publish on (see 'yunetas list-nodes')."
+    ),
+    tunnel: bool = typer.Option(
+        False, "--tunnel", help="Force the node's SSH tunnel even if it also has a url."
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", "-n", help="Make the bundle and print the agent commands without running them."
+    ),
+):
+    """
+    Publish the dist/ of a SPA to /yuneta/gui/<fqdn> of a node, through the
+    command upload-gui of its agent (SDK 7.34.48+). No rsync and no SSH.
+
+      1. Check the fqdn (a-z, 0-9, '.' and '-', 200 bytes at most) and the
+         directory: a symbolic link or a special file in it is refused
+         here, as the agent would refuse it.
+      2. Make a tar.gz of the directory in a private temporary directory,
+         with its sha256. A bundle over 512 MiB is refused.
+      3. Ask for confirmation (skip it with --yes).
+      4. Send the bundle in parts of --part-size MiB (8 by default), one
+         upload-gui each. The agent checks the sha256 when the last part
+         arrives, unpacks the bundle beside the SPA and exchanges the two
+         directories in one step. It keeps the old version.
+
+    A part that fails stops the command with exit code 1, and the SPA in
+    place does not change: run it again, it starts from the first part.
+    'yunetas rollback-gui --fqdn <fqdn>' puts the previous version back.
+    """
+    ycommand = ycommand_path()
+    if not ycommand:
+        print("[red]Error: ycommand not found in PATH.[/red]")
+        raise typer.Exit(code=1)
+
+    problem = spa_bundle.fqdn_problem(fqdn)
+    if problem:
+        print(f"[red]Error: --fqdn {escape(problem)}.[/red]")
+        raise typer.Exit(code=1)
+    if not dist.is_dir():
+        print(f"[red]Error: '{escape(str(dist))}' is not a directory.[/red]")
+        raise typer.Exit(code=1)
+
+    files, problems = spa_bundle.dist_entries(str(dist))
+    if problems:
+        print(f"[red]Error: these entries of '{escape(str(dist))}' cannot be published:[/red]")
+        for line in problems[:20]:
+            print(f"  {escape(line)}")
+        if len(problems) > 20:
+            print(f"  ... and {len(problems) - 20} more")
+        raise typer.Exit(code=1)
+    nfiles = sum(1 for rel in files if os.path.isfile(os.path.join(dist, rel)))
+    if nfiles == 0:
+        print(f"[red]Error: '{escape(str(dist))}' has no file to publish.[/red]")
+        raise typer.Exit(code=1)
+    if "index.html" not in files:
+        print(f"[yellow]Warning: '{escape(str(dist))}' has no index.html at its top.[/yellow]")
+
+    tmp = tempfile.mkdtemp(prefix="yunetas-publish-gui-")
+    try:
+        bundle = os.path.join(tmp, "bundle.tar.gz")
+        spa_bundle.make_bundle(str(dist), files, bundle)
+        size = os.path.getsize(bundle)
+        if size > spa_bundle.GUI_MAX_BYTES:
+            print(f"[red]Error: the bundle is {spa_bundle.size_text(size)}: the agent takes "
+                  f"{spa_bundle.size_text(spa_bundle.GUI_MAX_BYTES)} at most.[/red]")
+            raise typer.Exit(code=1)
+        sha256 = spa_bundle.file_sha256(bundle)
+        part_bytes = part_size * 1024 * 1024
+        offsets = spa_bundle.part_offsets(size, part_bytes)
+        target = spa_target_text(node, url)
+        print(f"[cyan]{nfiles} file(s) of '{escape(str(dist))}': a bundle of "
+              f"{spa_bundle.size_text(size)} in {len(offsets)} part(s), sha256 {sha256}[/cyan]")
+
+        if not dry_run and not yes:
+            if not typer.confirm(f"Publish it as {fqdn} on {target}?", default=False):
+                print("[yellow]Aborted: nothing was sent.[/yellow]")
+                raise typer.Exit(code=1)
+
+        url = spa_agent_url(node, url, tunnel)
+        for i, offset in enumerate(offsets, start=1):
+            part = os.path.join(tmp, "part-%04d" % i)
+            if not dry_run:
+                spa_bundle.write_part(bundle, offset, part_bytes, part)
+            ok, out = run_ycommand(
+                ycommand, url,
+                f"upload-gui fqdn={fqdn} sha256={sha256} size={size} offset={offset} content64=$$({part})",
+                dry_run, timeout=SPA_PART_TIMEOUT, echo_output=False,
+            )
+            if dry_run:
+                continue
+            if not ok:
+                say_spa_command_failed("upload-gui", out)
+                print(f"[red]Error: upload-gui failed at part {i} of {len(offsets)}. "
+                      f"The SPA in place did not change.[/red]")
+                raise typer.Exit(code=1)
+            print(f"[green]{escape(ycommand_comment(out))}[/green]")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    if dry_run:
+        print("[yellow]publish-gui dry-run: nothing was sent to the agent.[/yellow]")
+        return
+    print(f"[dim]To put the previous version back: yunetas rollback-gui --fqdn {fqdn}"
+          f"{' --node ' + node if node else ''}[/dim]")
+
+
+@app.command(
+    name="rollback-gui",
+    rich_help_panel=PANEL_DEPLOY,
+    short_help="Put back the previous version of a SPA of a node, through its agent.",
+)
+def rollback_gui(
+    fqdn: str = typer.Option(..., "--fqdn", "-f", help="The vhost (/yuneta/gui/<fqdn> of the node)."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before the rollback."),
+    url: Optional[str] = typer.Option(
+        None, "--url", "-u", help="ycommand url (default: ws://127.0.0.1:1991)."
+    ),
+    node: Optional[str] = typer.Option(
+        None, "--node", "-N", help="Registered node to act on (see 'yunetas list-nodes')."
+    ),
+    tunnel: bool = typer.Option(
+        False, "--tunnel", help="Force the node's SSH tunnel even if it also has a url."
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", "-n", help="Print the agent command without running it."
+    ),
+):
+    """
+    Put back the previous version of a SPA, with the command rollback-gui of
+    the agent (SDK 7.34.48+). The agent exchanges the SPA with its newest
+    previous version in one step. What was in place becomes the newest
+    previous version, so a second rollback goes forward again.
+    """
+    ycommand = ycommand_path()
+    if not ycommand:
+        print("[red]Error: ycommand not found in PATH.[/red]")
+        raise typer.Exit(code=1)
+    problem = spa_bundle.fqdn_problem(fqdn)
+    if problem:
+        print(f"[red]Error: --fqdn {escape(problem)}.[/red]")
+        raise typer.Exit(code=1)
+    if not dry_run and not yes:
+        if not typer.confirm(f"Put back the previous version of {fqdn} on {spa_target_text(node, url)}?",
+                             default=False):
+            print("[yellow]Aborted: nothing changed.[/yellow]")
+            raise typer.Exit(code=1)
+    url = spa_agent_url(node, url, tunnel)
+    ok, out = run_ycommand(ycommand, url, f"rollback-gui fqdn={fqdn}", dry_run, echo_output=False)
+    if dry_run:
+        return
+    if not ok:
+        say_spa_command_failed("rollback-gui", out)
+        print("[red]Error: rollback-gui failed.[/red]")
+        raise typer.Exit(code=1)
+    print(f"[green]{escape(ycommand_comment(out))}[/green]")
+
+
+@app.command(
+    name="list-guis",
+    rich_help_panel=PANEL_DEPLOY,
+    short_help="The SPAs of a node: when each one was published, its previous versions.",
+)
+def list_guis(
+    url: Optional[str] = typer.Option(
+        None, "--url", "-u", help="ycommand url (default: ws://127.0.0.1:1991)."
+    ),
+    node: Optional[str] = typer.Option(
+        None, "--node", "-N", help="Registered node to ask (see 'yunetas list-nodes')."
+    ),
+    tunnel: bool = typer.Option(
+        False, "--tunnel", help="Force the node's SSH tunnel even if it also has a url."
+    ),
+):
+    """
+    The SPAs of a node, with the command list-guis of the agent (SDK
+    7.34.48+): each directory /yuneta/gui/<fqdn>, the time of its last
+    change, the number of its previous versions, and the bytes of an upload
+    in progress.
+    """
+    ycommand = ycommand_path()
+    if not ycommand:
+        print("[red]Error: ycommand not found in PATH.[/red]")
+        raise typer.Exit(code=1)
+    url = spa_agent_url(node, url, tunnel)
+    ok, out = run_ycommand(ycommand, url, "list-guis", echo_output=False)
+    try:
+        rows = _parse_leading_json(out) if ok else None
+    except (ValueError, json.JSONDecodeError):
+        rows = None
+    if not isinstance(rows, list):
+        say_spa_command_failed("list-guis", out)
+        print("[red]Error: list-guis failed.[/red]")
+        raise typer.Exit(code=1)
+    if not rows:
+        print("[yellow]No SPA on the node.[/yellow]")
+        return
+    width = max(len(str(r.get("fqdn", ""))) for r in rows)
+    for r in sorted(rows, key=lambda r: str(r.get("fqdn", ""))):
+        mtime = r.get("mtime")
+        when = datetime.fromtimestamp(mtime).strftime("%Y-%m-%d %H:%M") if isinstance(mtime, int) else "?"
+        line = f"  {str(r.get('fqdn', '')):<{width}}  {when}  previous {r.get('previous', 0)}"
+        uploading = r.get("uploading") or 0
+        if uploading:
+            line += f"  uploading {spa_bundle.size_text(uploading)}"
+        print(escape(line))
 
 
 #--------------------------------------------------#
@@ -3551,7 +3827,8 @@ EXTENDED_HELP_GROUPS = [
     ("Projects", ["clone-project", "register-project", "unregister-project", "list-projects"]),
     ("Deploy targets", ["register-node", "unregister-node", "list-nodes"]),
     ("Deploy", ["sync", "sync-binaries", "sync-configs", "upgrade-yunos", "set-start-priorities"]),
-    ("This node", ["restart-agents"]),
+    ("SPAs", ["publish-gui", "rollback-gui", "list-guis"]),
+    ("This node", ["restart-agents", "list-stored-packages", "install-stored-package", "node-marks"]),
     ("Misc", ["version"]),
 ]
 
