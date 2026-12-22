@@ -3099,6 +3099,11 @@ def build_sdk_from_scratch(jobs):
         for dir_path in failed:
             print(f"  [red]-[/red] {dir_path}")
         raise typer.Exit(code=1)
+    # As `init` does: the new build directories took the copy of the last one away
+    why = sdk_config.keep_init_copy(YUNETAS_BASE)
+    if why:
+        print(f"[yellow]WARNING: {escape(why)}: build and test cannot tell when the "
+              f".config changes after this build.[/yellow]")
     process_build_command(DIRECTORIES, ["make", f"-j{jobs}", "install"], configure_missing=True)
 
 

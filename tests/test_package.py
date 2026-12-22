@@ -72,6 +72,7 @@ def tree(tmp_path, monkeypatch):
     git(base, "tag", VERSION)
 
     calls = []
+    real_build = m.build_sdk_from_scratch
 
     def build_sdk_from_scratch(jobs):
         calls.append("build")
@@ -94,7 +95,7 @@ def tree(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "installed_package_version", lambda fmt: "")
     monkeypatch.setattr(m, "package_file_version", lambda fmt, path: "")
     return {"base": base, "dist": pkg / "dist", "log": log, "fail": fail, "calls": calls,
-            "store": store}
+            "store": store, "real_build": real_build}
 
 
 def calls(tree):
@@ -277,6 +278,30 @@ def test_package_named_with_its_target_and_its_sha256(tree):
     assert (store / NODE).read_bytes() == data
     assert (store / (NODE + ".sha256")).read_text() == f"{hashlib.sha256(data).hexdigest()}  {NODE}\n"
     assert sorted(os.listdir(store)) == [NODE, NODE + ".sha256"]
+
+
+def test_its_build_keeps_the_config_as_init_does(tree, monkeypatch, capsys):
+    """After `yunetas package`, build and test go on telling a changed .config."""
+    base = tree["base"]
+    copy = base / m.sdk_config.INIT_COPY
+    copy.parent.mkdir(parents=True)
+    copy.write_text("CONFIG_A=n\n")
+    steps = []
+
+    def configure(directories):
+        steps.append("cmake")
+        copy.unlink()           # the build directory is made again
+        return []
+
+    monkeypatch.setattr(m, "setup_yuneta_environment", lambda full: None)
+    monkeypatch.setattr(m, "process_directories", configure)
+    monkeypatch.setattr(m, "process_build_command", lambda *a, **k: steps.append("make"))
+    tree["real_build"](4)
+    assert steps == ["cmake", "make"]
+    assert copy.read_text() == RELEASE_CONFIG
+    assert m.config_changed_since_init() == []
+    (base / ".config").write_text("CONFIG_A=n\n")
+    assert m.config_changed_since_init() != []
 
 
 def test_the_store_keeps_the_new_package_alone(tree):
