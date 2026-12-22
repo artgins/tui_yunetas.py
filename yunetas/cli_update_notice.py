@@ -6,8 +6,11 @@
 #
 #     - the CLI of the SDK checkout (utils/python/tui_yunetas): no network,
 #       and the first to move after a `yunetas pull`;
-#     - the last version on PyPI, asked with a short timeout and kept in
-#       ~/.yuneta/cli-version-check.json, so PyPI is asked once a day at most.
+#     - the last version on PyPI, asked with a short timeout (of the whole
+#       ask, the DNS too) and kept in ~/.yuneta/cli-version-check.json, so
+#       PyPI is asked once a day at most. The time is written before the ask:
+#       where the file cannot be written, the end of a command asks nothing,
+#       or a node with no DNS waited at the end of every command.
 #
 #   It never upgrades anything: it says the command to run. At the end of a
 #   command the notice is one line on stderr, and nothing when the check
@@ -21,6 +24,7 @@
 import json
 import os
 import re
+import threading
 import time
 import urllib.request
 
@@ -68,6 +72,23 @@ def checkout_cli_version(yunetas_base):
 
 
 def fetch_pypi_version(timeout=TIMEOUT_S):
+    """
+    (version, None) of the last release on PyPI, or (None, why), after
+    `timeout` seconds at most. The timeout of urlopen() is the one of each
+    operation of the socket, and the resolver has its own (10 s and more with
+    a DNS server that does not answer), so the ask runs in a thread that this
+    process does not wait for at its end.
+    """
+    answer = []
+    thread = threading.Thread(target=lambda: answer.append(ask_pypi_version(timeout)), daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if not answer:
+        return None, f"no answer in {timeout} s"
+    return answer[0]
+
+
+def ask_pypi_version(timeout):
     """(version, None) of the last release on PyPI, or (None, why)."""
     req = urllib.request.Request(PYPI_URL, headers={"Accept": "application/json"})
     try:
@@ -110,8 +131,10 @@ def pypi_version(cache_path, now=None, force=False, fetch=fetch_pypi_version):
     """
     (version, error, asked_at) of PyPI. From the cache when it was asked less
     than a day ago, unless `force`; a failed ask is cached too, so an offline
-    node waits for the timeout once a day, not on every command. `error` says
-    why the last ask failed (the version is then the last one known, or None).
+    node waits for the timeout once a day, not on every command. The time of
+    the ask is written before it, and PyPI is not asked when it cannot be
+    written, unless `force`. `error` says why the last ask failed (the version
+    is then the last one known, or None).
     """
     if now is None:
         now = time.time()
@@ -120,6 +143,9 @@ def pypi_version(cache_path, now=None, force=False, fetch=fetch_pypi_version):
     if not force and isinstance(asked_at, (int, float)) and 0 <= now - asked_at < CHECK_EVERY_S:
         return cache.get("pypi"), cache.get("error"), asked_at
 
+    werr = write_cache(cache_path, {"asked_at": now, "pypi": cache.get("pypi"), "error": cache.get("error")})
+    if werr and not force:
+        return cache.get("pypi"), werr, now
     version, error = fetch()
     data = {"asked_at": now, "pypi": version or cache.get("pypi"), "error": error}
     werr = write_cache(cache_path, data)

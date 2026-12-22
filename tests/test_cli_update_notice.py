@@ -11,7 +11,10 @@
 #   Copyright (c) 2026, ArtGins.
 #   All Rights Reserved.
 #
+import io
 import json
+import threading
+import time
 
 import pytest
 from typer.testing import CliRunner
@@ -113,6 +116,67 @@ def test_a_broken_cache_is_asked_again(tmp_path):
     fetch, calls = fetch_answering("1.3.0")
     assert cun.pypi_version(str(cache), now=1000, fetch=fetch)[0] == "1.3.0"
     assert len(calls) == 1
+
+
+def test_the_time_of_the_ask_is_written_before_it(tmp_path):
+    """An ask that never comes back (a Ctrl-C while it waits) counts too."""
+    cache = tmp_path / "cache.json"
+    cache.write_text(json.dumps({"asked_at": 0, "pypi": "1.3.0", "error": None}))
+
+    def interrupted():
+        assert json.loads(cache.read_text())["asked_at"] == DAY * 10
+        raise KeyboardInterrupt()
+
+    with pytest.raises(KeyboardInterrupt):
+        cun.pypi_version(str(cache), now=DAY * 10, fetch=interrupted)
+    fetch, calls = fetch_answering("9.9.9")
+    assert cun.pypi_version(str(cache), now=DAY * 10 + 60, fetch=fetch)[0] == "1.3.0"
+    assert calls == []
+
+
+def test_a_cache_that_cannot_be_written_asks_nothing(tmp_path):
+    """Else a node with no way out waits at the end of every command."""
+    (tmp_path / "file").write_text("")
+    cache = tmp_path / "file" / "cache.json"        # its directory is a file
+    fetch, calls = fetch_answering("1.4.0")
+    version, error, _ = cun.pypi_version(str(cache), now=1000, fetch=fetch)
+    assert calls == []
+    assert version is None and "cannot write" in error
+    # `yunetas version` asks, and says why the answer is not kept
+    version, error, _ = cun.pypi_version(str(cache), now=1000, force=True, fetch=fetch)
+    assert len(calls) == 1
+    assert version == "1.4.0" and "cannot write" in error
+
+
+def test_the_timeout_is_the_one_of_the_whole_ask(monkeypatch):
+    """A resolver that does not answer has no timeout of urlopen()."""
+    release = threading.Event()
+
+    def blocked(req, timeout=None):
+        release.wait(20)
+        raise OSError("too late")
+
+    monkeypatch.setattr(cun.urllib.request, "urlopen", blocked)
+    started = time.monotonic()
+    try:
+        assert cun.fetch_pypi_version(timeout=0.2) == (None, "no answer in 0.2 s")
+        assert time.monotonic() - started < 5
+    finally:
+        release.set()
+
+
+def test_the_answer_of_pypi(monkeypatch):
+    def answer(req, timeout=None):
+        return io.BytesIO(b'{"info": {"version": "1.4.0"}}')
+
+    monkeypatch.setattr(cun.urllib.request, "urlopen", answer)
+    assert cun.fetch_pypi_version() == ("1.4.0", None)
+
+    def refused(req, timeout=None):
+        raise OSError("no route")
+
+    monkeypatch.setattr(cun.urllib.request, "urlopen", refused)
+    assert cun.fetch_pypi_version() == (None, "OSError: no route")
 
 
 def test_the_lines():

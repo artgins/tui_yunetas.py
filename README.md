@@ -19,7 +19,7 @@ All his philosophy is based on that virtual classes (namely GClass or class G).
 
 All architecture done by configuration, based in schema,
 easy to see by human eye. 
-Of course, you have an API functions to change configuration and data in real time. 
+An API has functions to change the configuration and the data in real time. 
 
 For [Linux](https://en.wikipedia.org/wiki/Linux) and [RTOS/ESP32](https://www.espressif.com/en/products/sdks/esp-idf). 
 
@@ -281,7 +281,9 @@ It compares the installed version with two other versions:
   change after a `yunetas pull`. When it is newer than the version on PyPI,
   the release is not out yet, and the notice says so.
 - The last version on PyPI. The CLI asks PyPI at most once a day, with a
-  timeout of 3 s, and keeps the answer in `~/.yuneta/cli-version-check.json`.
+  timeout of 3 s for the whole question (the DNS too), and keeps the answer
+  in `~/.yuneta/cli-version-check.json`. When it cannot write that file, it
+  does not ask at the end of a command.
 
 The CLI never upgrades itself. When PyPI does not answer, the notice says
 nothing, so a node with no way to the internet gets no warning on every
