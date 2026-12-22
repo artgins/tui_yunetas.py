@@ -61,6 +61,17 @@ def dim(s):
 _ANSI_RE = re.compile(r"\033\[[0-9;]*m")
 
 
+_ERROR_ANSWER_RE = re.compile(r"^ERROR( -?\d+)?:", re.MULTILINE)
+
+
+def is_error_answer(out):
+    """
+    True when `out`, the stdout of a ycommand call, has an error answer:
+    ycommand prints one as "ERROR <result>: <comment>" at the start of a line
+    (and exits with the result). An answer that only carries the word ERROR,
+    in the data or in a comment, is not a failure.
+    """
+    return bool(_ERROR_ANSWER_RE.search(_ANSI_RE.sub("", out or "")))
 def parse_leading_json(text):
     """
     ycommand wraps the JSON payload with a leading blank line and a trailing

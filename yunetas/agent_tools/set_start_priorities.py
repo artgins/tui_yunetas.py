@@ -44,7 +44,8 @@ import subprocess
 import sys
 
 from yunetas.agent_tools.common import (
-    add_agent_arguments, ask, bold, cyan, dim, green, obtain_jwt,
+    add_agent_arguments, ask, bold, cyan, dim, green,
+    is_error_answer, obtain_jwt,
     parse_leading_json, red, set_tls_flags, ycmd_base, yellow,
 )
 
@@ -109,7 +110,7 @@ def set_start_priority(ycommand, url, jwt, yid, prio, dry_run):
         print(red("   ERROR: %s" % e))
         return False
     out = (res.stdout or "").strip()
-    ok = res.returncode == 0 and "ERROR" not in out
+    ok = res.returncode == 0 and not is_error_answer(out)
     print(green("   OK") if ok else red("   FAILED: %s" % out[:200]))
     return ok
 

@@ -3,7 +3,7 @@ from rich import print
 from rich.console import Console
 from rich.markup import escape
 from .__version__ import __version__
-from .agent_tools.common import ENV_YCOMMAND_JWT, jwt_args, obtain_jwt
+from .agent_tools.common import ENV_YCOMMAND_JWT, is_error_answer, jwt_args, obtain_jwt
 from . import cli_update_notice
 from . import git_clone
 from . import git_pull
@@ -4738,7 +4738,7 @@ def ycommand_path():
 def run_ycommand(ycommand, url, cmd_str, dry_run=False, timeout=300, echo_output=True):
     """
     Run one `ycommand -c '<cmd_str>'`, echoing it. Returns (ok, stdout).
-    `ok` is False on a non-zero exit or an "ERROR" in the response.
+    `ok` is False on a non-zero exit or an error answer (is_error_answer()).
 
     With echo_output=False the captured stdout is still returned but not
     printed — used when the caller renders its own concise summary instead
@@ -4761,7 +4761,7 @@ def run_ycommand(ycommand, url, cmd_str, dry_run=False, timeout=300, echo_output
     err = (res.stderr or "").strip()
     if err:
         print(f"[dim]{err}[/dim]")
-    ok = res.returncode == 0 and "ERROR" not in out
+    ok = res.returncode == 0 and not is_error_answer(out)
     return ok, out
 
 

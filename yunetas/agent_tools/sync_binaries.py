@@ -102,7 +102,7 @@ from datetime import datetime
 from yunetas.agent_tools.common import (
     add_agent_arguments, ask, bold, cmp_versions, cyan, dim, green,
     version_has_a_comparable_shape,
-    obtain_jwt, parse_leading_json, red, set_tls_flags, ycmd_base, yellow,
+    is_error_answer, obtain_jwt, parse_leading_json, red, set_tls_flags, ycmd_base, yellow,
 )
 
 
@@ -479,7 +479,7 @@ def run_ycmd(ycommand, url, jwt, cmd_str, dry_run, timeout=120):
     # is already there, pending promotion via upgrade-yunos. Treat it as ok so the
     # tally and exit code stay clean and the operator isn't scared by a red FAILED.
     already = "already exists" in out
-    ok = res.returncode == 0 and ("ERROR" not in out or already)
+    ok = already or (res.returncode == 0 and not is_error_answer(out))
     if already:
         print(yellow("   ALREADY PRESENT (idempotent, pending promote)"))
     else:

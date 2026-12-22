@@ -119,7 +119,8 @@ import time
 
 from yunetas.agent_tools.common import (
     add_agent_arguments, ask, bold, cmp_versions, cyan, dim, green,
-    obtain_jwt, parse_leading_json, red, set_tls_flags, ycmd_base, yellow,
+    is_error_answer, obtain_jwt, parse_leading_json, red, set_tls_flags, ycmd_base,
+    yellow,
 )
 
 
@@ -418,7 +419,7 @@ def run_one(ycommand, url, jwt, action, cid, path, dry_run):
     # already stored; the agent answers "... already exists". That is idempotent,
     # not a failure: the config row is already there. Treat it as ok.
     already = "already exists" in out
-    ok = res.returncode == 0 and ("ERROR" not in out or already)
+    ok = already or (res.returncode == 0 and not is_error_answer(out))
     if already:
         print(yellow("   ALREADY PRESENT (idempotent)"))
     else:
@@ -446,7 +447,7 @@ def run_ycmd(ycommand, url, jwt, cmd_str, dry_run, timeout=120):
         print(dim(err))
     # Idempotent "... already exists" (resumed sync) is not a failure.
     already = "already exists" in out
-    ok = res.returncode == 0 and ("ERROR" not in out or already)
+    ok = already or (res.returncode == 0 and not is_error_answer(out))
     if already:
         print(yellow("   ALREADY PRESENT (idempotent)"))
     else:
