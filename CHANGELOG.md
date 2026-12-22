@@ -1,6 +1,6 @@
 # **Changelog**
 
-## Unreleased
+## 1.7.8 -- 22-Dec-2026
 - **`yunetas upgrade-yunos --check-after` exits with 1 when it cannot make the
   check.** It exited with 0, as after a good check.
 - **The login takes only an `https://` issuer, token endpoint and redirect.**
