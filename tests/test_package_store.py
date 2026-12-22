@@ -204,6 +204,40 @@ def test_install_a_path_puts_it_in_the_store_first(store, sudo):
     assert (store.data / "file").read_text() == P20
 
 
+def test_a_path_and_a_no_leave_the_store_as_it_was(store, sudo):
+    put(store, P18, "7.34.18-1")
+    put(store, P19, "7.34.19-1")
+    before = sorted(os.listdir(store.dir))
+    src = make_package(store.tmp, P20, "7.34.20-1")
+    sha = hashlib.sha256(src.read_bytes()).hexdigest()
+    r = runner.invoke(m.app, ["install-stored-package", str(src)], input="n\n")
+    assert r.exit_code == 1
+    assert "nothing was installed" in out(r)
+    assert "7.34.20-1" in out(r) and sha in out(r)      # shown before the question
+    assert sorted(os.listdir(store.dir)) == before      # neither copied nor pruned
+    assert not store.data.exists()
+    assert sudo.calls == []
+
+
+def test_a_path_with_a_bad_name_is_refused_before_the_question(store, sudo):
+    put(store, P18, "7.34.18-1")
+    src = make_package(store.tmp, "other-1.0.deb", "1.0")
+    r = runner.invoke(m.app, ["install-stored-package", str(src)], input="y\n")
+    assert r.exit_code == 1
+    assert "is not the name of a package of the store" in out(r)
+    assert "Install it as root" not in out(r)
+    assert sudo.calls == []
+
+
+def test_dry_run_of_a_path_shows_the_package_and_copies_nothing(store, sudo):
+    put(store, P18, "7.34.18-1")
+    src = make_package(store.tmp, P20, "7.34.20-1")
+    r = runner.invoke(m.app, ["install-stored-package", str(src), "-n"])
+    assert r.exit_code == 0, r.output
+    assert "7.34.20-1" in out(r)
+    assert sorted(os.listdir(store.dir)) == [P18, P18 + ".sha256"]
+
+
 def test_a_name_not_in_the_store_is_refused(store, sudo):
     put(store, P18, "7.34.18-1")
     r = runner.invoke(m.app, ["install-stored-package", P20, "-y"])

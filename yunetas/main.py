@@ -3482,6 +3482,11 @@ def prune_package_store(keep):
     return removed, ok
 
 
+def say_bad_package_name(name):
+    print(f"[red]Error: '{escape(name)}' is not the name of a package of the store "
+          f"({PACKAGE_PROJECT}-<...>.deb or .rpm, of [A-Za-z0-9._+~-]).[/red]")
+
+
 def put_package_in_store(src, name, sha256=None):
     """
     Copy the package file src into the store as name, with its .sha256 (the
@@ -3489,8 +3494,7 @@ def put_package_in_store(src, name, sha256=None):
     None when it could not be stored (said).
     """
     if stored_package_format(name) is None:
-        print(f"[red]Error: '{escape(name)}' is not the name of a package of the store "
-              f"({PACKAGE_PROJECT}-<...>.deb or .rpm, of [A-Za-z0-9._+~-]).[/red]")
+        say_bad_package_name(name)
         return None
     dst = os.path.join(STORE_DIR, name)
     tmp = os.path.join(STORE_DIR, f".copy-{name}")
@@ -3590,12 +3594,12 @@ def install_stored_package(
     yuneta-agent, and installs it in a transient systemd unit. Its postinst
     restarts the main agent, and agent22 once the main agent answers.
 
-    A path to a .deb or .rpm is put in the store first, under its own name
-    (the store then removes the packages that are neither it nor the version
-    installed). On a node that builds from source the package is refused, as
-    its preinst refuses it, unless the node has the mark
-    allow-package-over-source ('yunetas node-marks'). Run it as the user that
-    owns the agents.
+    A path to a .deb or .rpm is put in the store first, under its own name,
+    after you confirm (the store then removes the packages that are neither it
+    nor the version installed). A "no" leaves the store as it was. On a node
+    that builds from source the package is refused, as its preinst refuses it,
+    unless the node has the mark allow-package-over-source ('yunetas
+    node-marks'). Run it as the user that owns the agents.
     """
     if node_builds_from_source() and not os.path.exists(ALLOW_PACKAGE_OVER_SOURCE):
         print(f"[red]Error: this node builds from source ({SOURCE_NODE_DIR} has kernel/ and "
@@ -3620,36 +3624,42 @@ def install_stored_package(
                   f"as root).[/red]")
         raise typer.Exit(code=1)
 
+    src = None      # the file to put in the store first, when it is not there
+    name = package
     if os.sep in package:
         src = os.path.abspath(package)
         name = os.path.basename(src)
         if not os.path.isfile(src):
             print(f"[red]Error: {escape(src)} is not a file.[/red]")
             raise typer.Exit(code=1)
-        if os.path.dirname(src) != STORE_DIR:
-            if dry_run:
-                print(f"[cyan]Would put[/cyan] {escape(src)} in the store {STORE_DIR}, "
-                      f"then install it")
-                print("[yellow]install-stored-package dry-run: nothing was installed.[/yellow]")
-                return
-            if put_package_in_store(src, name) is None:
-                raise typer.Exit(code=1)
-            print(f"[green]{escape(name)} is in the store {STORE_DIR}[/green]")
-    else:
-        name = package
+        if os.path.dirname(src) == STORE_DIR:
+            src = None
 
     fmt = stored_package_format(name)
-    path = os.path.join(STORE_DIR, name)
-    sha256 = read_stored_sha256(name)
-    if fmt is None or os.path.islink(path) or not os.path.isfile(path) or sha256 is None:
-        print(f"[red]Error: '{escape(name)}' is not a package of the store {STORE_DIR} "
-              f"(yunetas list-stored-packages).[/red]")
-        raise typer.Exit(code=1)
+    if src:
+        if fmt is None:
+            say_bad_package_name(name)
+            raise typer.Exit(code=1)
+        path = src
+        try:
+            sha256 = file_sha256(src)
+        except OSError as e:
+            print(f"[red]Error: cannot read {escape(src)}: {e.strerror}[/red]")
+            raise typer.Exit(code=1)
+    else:
+        path = os.path.join(STORE_DIR, name)
+        sha256 = read_stored_sha256(name)
+        if fmt is None or os.path.islink(path) or not os.path.isfile(path) or sha256 is None:
+            print(f"[red]Error: '{escape(name)}' is not a package of the store {STORE_DIR} "
+                  f"(yunetas list-stored-packages).[/red]")
+            raise typer.Exit(code=1)
     version = package_file_version(fmt, path)
     installed = installed_package_version(fmt)
     print(f"[cyan]Package[/cyan]    {name}")
     print(f"[cyan]Version[/cyan]    {version or '?'}  (installed: {installed or 'none'})")
     print(f"[cyan]sha256[/cyan]     {sha256}")
+    if src:
+        print(f"[cyan]From[/cyan]       {escape(src)}: it goes in the store {STORE_DIR} first")
     if dry_run:
         print("[yellow]install-stored-package dry-run: nothing was installed.[/yellow]")
         return
@@ -3660,6 +3670,11 @@ def install_stored_package(
         ):
             print("[yellow]Aborted: nothing was installed.[/yellow]")
             raise typer.Exit(code=1)
+
+    if src:
+        if put_package_in_store(src, name, sha256) is None:
+            raise typer.Exit(code=1)
+        print(f"[green]{escape(name)} is in the store {STORE_DIR}[/green]")
 
     try:
         os.makedirs(INSTALL_DATA_DIR, exist_ok=True)

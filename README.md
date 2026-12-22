@@ -421,6 +421,11 @@ transient systemd unit. Its postinst restarts the main agent, and then
 agent22. The command prints the unit: follow it with `sudo journalctl -u
 <unit> -f`.
 
+With a path, the command shows the version and the sha256 of the file and
+asks first. It puts the file in the store only after a "yes". A "no" leaves
+the store as it was (up to CLI 1.7.7 the file was already there, and the old
+packages were gone).
+
 When a package comes in, the store keeps it and the package of the version
 installed, and removes the others: there is no downgrade. On a node that
 builds from source the command refuses, as the preinst of the package does,
