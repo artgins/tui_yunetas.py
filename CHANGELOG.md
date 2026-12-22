@@ -1,5 +1,31 @@
 # **Changelog**
 
+## Unreleased
+- **`yunetas upgrade-yunos --check-after` exits with 1 when it cannot make the
+  check.** It exited with 0, as after a good check.
+- **The login takes only an `https://` issuer, token endpoint and redirect.**
+  It takes `http://` only for this machine. An `http://` issuer in
+  `nodes.json` must change.
+- **`yunetas publish-gui` refuses hidden files** (`.env`, `.git/`), but not the
+  `.well-known/` at the top. `--exclude` leaves one out, and the new option
+  `--hidden` publishes them.
+- **`yunetas install-stored-package <path>` asks before it puts the file in the
+  store.** A "no" had already removed the old packages of the store.
+- **`yunetas sync-binaries` and `sync-configs` do not count "already exists" as
+  a failure.** A sync made again exited with 1.
+- A token near its end is renewed before the next call. A long `publish-gui` or
+  `--check-after` failed when the token ended.
+- `publish-gui` says that the new SPA can be in place when the agent does not
+  answer the last part. It said that nothing changed.
+- `publish-gui` makes the bundle about 3.5 times faster, for 1.2 % more bytes,
+  and keeps one part at a time on disk.
+- An answer of an agent that only contains the word ERROR is not a failure.
+- `restart-agents` says why a restart cannot run, and the command to run by
+  hand. It ended with a traceback.
+- `build` and `test` warn about a changed `.config` after `yunetas package` too.
+- The question to PyPI takes 3 s at most, with the DNS. When its file cannot be
+  written, the end of a command does not ask.
+
 ## 1.7.7 -- 21-Dec-2026
 - `yunetas install-stored-package` on a node that builds from source and has
   no `/usr/libexec/yuneta/install-package` names
