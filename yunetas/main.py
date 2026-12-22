@@ -2374,10 +2374,16 @@ def restart_agent(state, dry_run):
         print(f"[cyan]>> {' '.join(cmd)}[/cyan]")
         if dry_run:
             return True
-        res = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                             timeout=AGENT_RESTART_TIMEOUT * 2)
-        if res.returncode != 0:
-            print(f"[red]Error: {(res.stderr or res.stdout).strip()}[/red]")
+        why = None
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                                 timeout=AGENT_RESTART_TIMEOUT * 2)
+            if res.returncode != 0:
+                why = (res.stderr or res.stdout).strip() or f"exit code {res.returncode}"
+        except (OSError, subprocess.SubprocessError) as e:
+            why = str(e)
+        if why:
+            print(f"[red]Error: {escape(why)}[/red]")
             print(f"[yellow]Restart it by hand: sudo systemctl restart {name}[/yellow]")
             return False
     else:
@@ -2392,16 +2398,29 @@ def restart_agent(state, dry_run):
         if dry_run:
             return True
         env = agent_env()
-        subprocess.run(stop, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                       env=env, timeout=AGENT_RESTART_TIMEOUT)
+        try:
+            subprocess.run(stop, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           env=env, timeout=AGENT_RESTART_TIMEOUT)
+        except OSError as e:
+            print(f"[red]Error: cannot stop {name}: {escape(str(e))}. "
+                  f"It was not started again.[/red]")
+            return False
+        except subprocess.SubprocessError as e:
+            # Its --stop did not end, but the agent can be gone: the wait says
+            print(f"[yellow]{escape(str(e))}[/yellow]")
         if not wait_agent_gone(name, old_pids):
             print(f"[red]Error: {name} still runs {AGENT_RESTART_TIMEOUT} s after --stop; "
                   f"it was not started again.[/red]")
             return False
         # It daemonizes itself; a session of its own keeps it off this terminal.
-        subprocess.run(start, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, start_new_session=True,
-                       env=env, timeout=AGENT_RESTART_TIMEOUT)
+        try:
+            subprocess.run(start, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, start_new_session=True,
+                           env=env, timeout=AGENT_RESTART_TIMEOUT)
+        except (OSError, subprocess.SubprocessError) as e:
+            print(f"[red]Error: cannot start {name}: {escape(str(e))}[/red]")
+            print(f"[yellow]Start it by hand: {escape(' '.join(start))}[/yellow]")
+            return False
 
     if not wait_agent_up(name, old_pids):
         print(f"[red]Error: {name} does not run again on the binary on disk.[/red]")

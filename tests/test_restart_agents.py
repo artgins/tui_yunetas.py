@@ -343,6 +343,68 @@ def test_restart_by_hand_does_not_start_while_the_old_one_runs(monkeypatch):
     assert len(calls) == 1 and calls[0][-1] == "--stop"
 
 
+def test_a_restart_in_the_unit_that_does_not_end_is_said(monkeypatch, capsys):
+    def slow(cmd, **k):
+        raise m.subprocess.TimeoutExpired(cmd, k["timeout"])
+    monkeypatch.setattr(m.subprocess, "run", slow)
+    monkeypatch.setattr(m, "wait_agent_up", lambda name, old: pytest.fail("no wait"))
+    assert not m.restart_agent(state("yuneta_agent", "main", in_unit=True), False)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "timed out" in out
+    assert "sudo systemctl restart yuneta_agent" in out
+
+
+def test_a_restart_without_sudo_is_said(monkeypatch, capsys):
+    def missing(cmd, **k):
+        raise FileNotFoundError(2, "No such file or directory", cmd[0])
+    monkeypatch.setattr(m.subprocess, "run", missing)
+    monkeypatch.setattr(m, "wait_agent_up", lambda name, old: pytest.fail("no wait"))
+    assert not m.restart_agent(state("yuneta_agent", "main", in_unit=True), False)
+    assert "No such file or directory" in capsys.readouterr().out
+
+
+def test_a_restart_by_hand_whose_stop_cannot_run_is_said(monkeypatch, capsys):
+    calls = []
+
+    def missing(cmd, **k):
+        calls.append(cmd)
+        raise PermissionError(13, "Permission denied", cmd[0])
+    monkeypatch.setattr(m.subprocess, "run", missing)
+    monkeypatch.setattr(m, "wait_agent_gone", lambda name, old: pytest.fail("no wait"))
+    assert not m.restart_agent(state("yuneta_agent22", "spare"), False)
+    assert len(calls) == 1
+    assert "cannot stop yuneta_agent22" in capsys.readouterr().out
+
+
+def test_a_stop_that_does_not_end_is_followed_by_the_start_when_the_agent_is_gone(monkeypatch):
+    calls = []
+
+    def run_stop_hangs(cmd, **k):
+        calls.append(cmd[-1])
+        if cmd[-1] == "--stop":
+            raise m.subprocess.TimeoutExpired(cmd, k["timeout"])
+        return m.subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(m.subprocess, "run", run_stop_hangs)
+    monkeypatch.setattr(m, "wait_agent_gone", lambda name, old: True)
+    monkeypatch.setattr(m, "wait_agent_up", lambda name, old: True)
+    assert m.restart_agent(state("yuneta_agent22", "spare"), False)
+    assert calls == ["--stop", "--start"]
+
+
+def test_a_restart_by_hand_whose_start_cannot_run_is_said(monkeypatch, capsys):
+    def run_start_fails(cmd, **k):
+        if cmd[-1] == "--start":
+            raise OSError(8, "Exec format error", cmd[0])
+        return m.subprocess.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(m.subprocess, "run", run_start_fails)
+    monkeypatch.setattr(m, "wait_agent_gone", lambda name, old: True)
+    monkeypatch.setattr(m, "wait_agent_up", lambda name, old: pytest.fail("no wait"))
+    assert not m.restart_agent(state("yuneta_agent22", "spare"), False)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "cannot start yuneta_agent22" in out
+    assert "Start it by hand: /yuneta/agent/yuneta_agent22" in out
+
+
 def test_agent_watcher_is_the_process_whose_parent_is_not_one_of_them():
     procs = state("yuneta_agent", "main")["procs"]
     assert m.agent_watcher(list(reversed(procs)))["pid"] == 100
