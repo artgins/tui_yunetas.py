@@ -104,6 +104,30 @@ def test_dist_entries_exclude(tmp_path):
     assert "assets/img/logo.svg" in files
 
 
+def test_dist_entries_refuse_what_is_hidden(tmp_path):
+    dist = make_dist(tmp_path)
+    (dist / ".env").write_text("PASSWORD=x")
+    (dist / ".git").mkdir()
+    (dist / ".git" / "config").write_text("x")
+    (dist / "assets" / ".cache").mkdir()
+    (dist / "assets" / ".cache" / "a").write_text("x")
+    (dist / ".well-known" / ".secret").write_text("x")
+    (dist / "assets" / ".well-known").mkdir()           # only the one at the top is of the web
+    files, problems = spa_bundle.dist_entries(str(dist))
+    assert sorted(p.split(":")[0] for p in problems) == [
+        ".env", ".git", ".well-known/.secret", "assets/.cache", "assets/.well-known"]
+    assert ".well-known/x.txt" in files
+    assert not any("secret" in f or ".git" in f or ".env" in f or ".cache" in f for f in files)
+
+    excluded = []
+    files, problems = spa_bundle.dist_entries(
+        str(dist), [".env", ".git", ".cache", ".secret", "assets/.well-known"], excluded)
+    assert problems == [] and len(excluded) == 5
+    files, problems = spa_bundle.dist_entries(str(dist), hidden=True)
+    assert problems == []
+    assert ".env" in files and ".git/config" in files
+
+
 def test_bundle_holds_the_files_with_no_owner(tmp_path):
     dist = make_dist(tmp_path)
     files, _ = spa_bundle.dist_entries(str(dist))
@@ -149,11 +173,14 @@ UPLOAD_RE = re.compile(
 
 
 class FakeAgent:
-    def __init__(self, fail_at=None, list_answer=None, delete_answer=None):
+    def __init__(self, fail_at=None, list_answer=None, delete_answer=None,
+                 fail_answer="ERROR -1: yuneta_agent^x: upload-gui: cannot write"):
         self.asked = []
         self.parts = []
         self.dry = []
         self.fail_at = fail_at
+        self.fail_answer = fail_answer
+        self.left = []          # the parts on disk at each upload-gui
         self.list_answer = list_answer
         self.delete_answer = delete_answer
 
@@ -166,9 +193,10 @@ class FakeAgent:
         if m:
             fqdn, sha, size, offset, path = m.groups()
             data = open(path, "rb").read()
+            self.left.append(sorted(n for n in os.listdir(os.path.dirname(path)) if n.startswith("part")))
             self.parts.append((int(offset), data))
             if len(self.parts) == self.fail_at:
-                return False, "ERROR -1: yuneta_agent^x: upload-gui: cannot write"
+                return False, self.fail_answer
             received = int(offset) + len(data)
             if received < int(size):
                 return True, '{"received": %d}\nyuneta_agent^x: upload-gui %s: %d of %s bytes' % (
@@ -223,6 +251,7 @@ def test_publish_in_parts(tmp_path, agent):
         assert sorted(tar.getnames()) == ["blob.bin", "index.html"]
     assert "in place" in res.output
     assert not os.path.exists(os.path.dirname(m.group(5)))     # the temporary directory is gone
+    assert fake.left == [["part-0001"], ["part-0002"], ["part-0003"]]      # one part on disk at a time
 
 
 def test_publish_stops_at_the_part_that_fails(tmp_path, agent):
@@ -233,6 +262,43 @@ def test_publish_stops_at_the_part_that_fails(tmp_path, agent):
     assert len(fake.asked) == 2
     assert "failed at part 2 of 4" in res.output
     assert "did not change" in res.output
+
+
+def test_the_last_part_refused_leaves_the_spa_as_it_was(tmp_path, agent):
+    """The errors that the agent answers are from before the exchange."""
+    agent(fail_at=2, fail_answer="\033[41mERROR -1: yuneta_agent^x: upload-gui: another sha256\033[0m")
+    dist = big_dist(tmp_path, 1024 * 1024 + 1000)
+    res = publish(dist, "-y", "--part-size", "1")
+    assert res.exit_code == 1
+    assert "failed at part 2 of 2" in res.output
+    assert "did not change" in res.output
+
+
+def test_the_last_part_with_no_answer_can_be_in_place(tmp_path, agent):
+    """A timeout, or the connection lost: the agent can have exchanged the SPA."""
+    agent(fail_at=2, fail_answer="")
+    dist = big_dist(tmp_path, 1024 * 1024 + 1000)
+    res = publish(dist, "-y", "--part-size", "1")
+    assert res.exit_code == 1
+    said = " ".join(res.output.split())
+    assert "can be in place already" in said
+    assert "yunetas list-guis" in said
+    assert "did not change" not in said
+
+
+def test_publish_refuses_a_hidden_file_before_sending(tmp_path, agent):
+    fake = agent()
+    dist = make_dist(tmp_path)
+    (dist / ".env").write_text("PASSWORD=x")
+    res = publish(dist, "-y")
+    assert res.exit_code == 1
+    said = " ".join(res.output.split())
+    assert ".env: hidden" in said and "--exclude '.env'" in said and "--hidden" in said
+    assert fake.asked == []
+    res = publish(dist, "-y", "--hidden")
+    assert res.exit_code == 0, res.output
+    with tarfile.open(fileobj=io.BytesIO(fake.parts[0][1])) as tar:
+        assert ".env" in tar.getnames()
 
 
 def test_publish_refuses_a_link_before_sending(tmp_path, agent):

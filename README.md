@@ -80,7 +80,7 @@ yunetas set-start-priorities  [-n|-a|--rule P=N]  # launch tier of each yuno, by
 # every deploy command takes --node <name> (and --tunnel) to act on a registered node
 
 # SPAs (through the agent, SDK 7.34.48+; also take --node)
-yunetas publish-gui <dist> --fqdn <vhost> [-n|-y|--part-size MiB]  # dist/ -> /yuneta/gui/<vhost>
+yunetas publish-gui <dist> --fqdn <vhost> [-n|-y|-x PATTERN|--hidden]  # dist/ -> /yuneta/gui/<vhost>
 yunetas rollback-gui --fqdn <vhost> [-n|-y]     # put back the previous version
 yunetas list-guis                               # the SPAs of the node
 
@@ -530,10 +530,11 @@ yunetas delete-gui --fqdn old.example.com --node prod
 1. It checks the fqdn (`a-z`, `0-9`, `.` and `-`, 200 bytes at most) and
    the directory. A symbolic link or a special file in the directory is
    refused here, before anything is sent, because the agent refuses it.
-   What `--exclude` matches is left out first (CLI 1.7.5).
+   A hidden file or directory is refused too (see below). What `--exclude`
+   matches is left out first (CLI 1.7.5).
 2. It makes a tar.gz of the directory in a private temporary directory, with
-   its sha256. A bundle over 512 MiB is refused. The temporary directory is
-   removed at the end.
+   its sha256. A bundle over 512 MiB is refused. Each part is a file there
+   only while it is sent. The temporary directory is removed at the end.
 3. It asks for confirmation. `-y` asks nothing, and `-n` makes the bundle
    and prints the agent commands, but sends nothing.
 4. It sends the bundle in parts of 8 MiB (`--part-size` changes it, 1 to
@@ -544,7 +545,21 @@ It unpacks the bundle beside the SPA and exchanges the two directories in
 one step, so the web server never serves half a bundle. The agent keeps the
 last 3 old versions. If a part fails, the command stops with exit code 1,
 and the SPA in place does not change. Run the command again: it starts
-from the first part.
+from the first part. The last part is an exception. If the agent does not
+answer it (a timeout, or a lost connection), the new SPA can be in place
+already. The CLI says so. Look at its time with `yunetas list-guis` before
+you publish it again.
+
+A name that starts with a dot is refused after CLI 1.7.7, because the web
+server can give a `.env` or a `.git/` to anybody. The directory
+`.well-known` at the top of `dist/` is published, because its files are for
+everybody. Leave a hidden entry out with `--exclude`, or publish it with
+`--hidden`:
+
+```shell
+yunetas publish-gui dist --fqdn app.example.com --exclude .DS_Store --node prod
+yunetas publish-gui dist --fqdn app.example.com --hidden --node prod
+```
 
 `--exclude <pattern>` leaves out each entry whose path, or last name, the
 pattern of `fnmatch` matches. `--exclude '*.map'` leaves out the source maps

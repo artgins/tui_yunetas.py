@@ -1673,6 +1673,20 @@ def spa_served_by_text(row):
     return "served by " + ", ".join(names)
 
 
+def spa_state_after_failure(fqdn, node, last_part, out):
+    """
+    What is in place after an upload-gui that failed. The agent exchanges the
+    SPA when it has the last part, so only that part can leave a doubt, and
+    only with no answer of the agent: each error that it answers is from
+    before the exchange.
+    """
+    if not last_part or is_error_answer(out):
+        return "The SPA in place did not change."
+    return (f"The agent did not answer the last part, so the new SPA can be in place already. "
+            f"Look at the time of {fqdn} in 'yunetas list-guis{' --node ' + node if node else ''}' "
+            f"before you publish it again: each publish keeps the one before.")
+
+
 def spa_target_text(node, url):
     if node:
         return f"node '{node}'"
@@ -1698,6 +1712,11 @@ def publish_gui(
         help="Leave out what matches this pattern of fnmatch: the path relative to the directory, "
              "or the last name of it ('*.map'). Give it again for more patterns."
     ),
+    hidden: bool = typer.Option(
+        False, "--hidden",
+        help="Publish the hidden files and directories too (.env, .git). Without it they are "
+             "refused, but .well-known at the top is not."
+    ),
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before publishing."),
     url: Optional[str] = typer.Option(
         None, "--url", "-u", help="ycommand url (default: ws://127.0.0.1:1991)."
@@ -1718,7 +1737,10 @@ def publish_gui(
 
       1. Check the fqdn (a-z, 0-9, '.' and '-', 200 bytes at most) and the
          directory: a symbolic link or a special file in it is refused
-         here, as the agent would refuse it. What --exclude matches is left
+         here, as the agent would refuse it. A hidden name (.env, .git) is
+         refused too, because the web server can give it to anybody: leave
+         it out with --exclude, or publish it with --hidden. The directory
+         .well-known at the top is published. What --exclude matches is left
          out first ('--exclude "*.map"': no source maps).
       2. Make a tar.gz of the directory in a private temporary directory,
          with its sha256. A bundle over 512 MiB is refused.
@@ -1729,7 +1751,9 @@ def publish_gui(
          directories in one step. It keeps the old version.
 
     A part that fails stops the command with exit code 1, and the SPA in
-    place does not change: run it again, it starts from the first part.
+    place does not change: run it again, it starts from the first part. When
+    the last part gets no answer (a timeout, a connection lost), the new SPA
+    can be in place already: 'yunetas list-guis' shows its time.
     'yunetas rollback-gui --fqdn <fqdn>' puts the previous version back.
     """
     ycommand = ycommand_path()
@@ -1746,7 +1770,7 @@ def publish_gui(
         raise typer.Exit(code=1)
 
     excluded = []
-    files, problems = spa_bundle.dist_entries(str(dist), exclude or (), excluded)
+    files, problems = spa_bundle.dist_entries(str(dist), exclude or (), excluded, hidden)
     if problems:
         print(f"[red]Error: these entries of '{escape(str(dist))}' cannot be published:[/red]")
         for line in problems[:20]:
@@ -1797,10 +1821,11 @@ def publish_gui(
             )
             if dry_run:
                 continue
+            os.remove(part)     # sent: the bundle and one part at most are on disk
             if not ok:
                 say_spa_command_failed("upload-gui", out)
                 print(f"[red]Error: upload-gui failed at part {i} of {len(offsets)}. "
-                      f"The SPA in place did not change.[/red]")
+                      f"{spa_state_after_failure(fqdn, node, i == len(offsets), out)}[/red]")
                 raise typer.Exit(code=1)
             print(f"[green]{escape(ycommand_comment(out))}[/green]")
     finally:

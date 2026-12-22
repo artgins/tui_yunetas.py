@@ -10,7 +10,7 @@ the archive, refuses a bundle with a symbolic link, and exchanges the new
 directory with the one in place in one step. What the agent would refuse is
 checked here first, before anything travels: a fqdn that is not
 [a-z0-9.-] of 200 bytes at most, a link or a special file in dist/, and a
-bundle over 512 MiB.
+bundle over 512 MiB. A hidden name is refused here only.
 
 Stdlib only, like the agent tools.
 """
@@ -26,6 +26,10 @@ import tarfile
 GUI_MAX_BYTES = 512 * 1024 * 1024
 GUI_FQDN_MAX = 200
 GUI_FQDN_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789.-")
+
+#   Not the 9 of tarfile: with the dist/ of a SPA of 25 MB, 9 takes 2.3 s and
+#   6 takes 0.65 s, for a bundle 1.2 % larger.
+GZIP_LEVEL = 6
 
 
 def fqdn_problem(fqdn):
@@ -55,14 +59,37 @@ def is_excluded(rel, excludes):
     return False
 
 
-def dist_entries(dist, excludes=(), excluded=None):
+#   What a site keeps in /.well-known is meant to be read (RFC 8615):
+#   security.txt, assetlinks.json, the ACME challenges
+WELL_KNOWN = ".well-known"
+
+
+def hidden_problem(rel):
+    return "%s: hidden, leave it out with --exclude '%s' or publish it with --hidden" % (
+        rel, os.path.basename(rel))
+
+
+def is_hidden(rel):
+    """
+    True when a name of `rel`, a path relative to dist/, starts with a dot.
+    The directory .well-known at the top is not hidden; a hidden name in it is.
+    """
+    names = rel.split(os.sep)
+    if names[0] == WELL_KNOWN:
+        names = names[1:]
+    return any(name.startswith(".") for name in names)
+
+
+def dist_entries(dist, excludes=(), excluded=None, hidden=False):
     """
     (files, problems) of the directory `dist`: the paths of its regular
     files and directories relative to `dist`, sorted, and one line for each
     entry the agent refuses or tar cannot carry (a symbolic link, a socket,
     a fifo, a device). The walk does not follow links. An entry that a
     pattern of `excludes` matches (is_excluded()) is left out, a directory
-    with all it holds, and its path goes to the list `excluded`.
+    with all it holds, and its path goes to the list `excluded`. An entry
+    that is_hidden() is a problem too, unless `hidden`: a .env or a .git/ is
+    never of a SPA on purpose, and the web server gives it to anybody.
     """
     files = []
     problems = []
@@ -73,6 +100,8 @@ def dist_entries(dist, excludes=(), excluded=None):
             if is_excluded(rel, excludes):
                 if excluded is not None:
                     excluded.append(rel)
+            elif is_hidden(rel) and not hidden:
+                problems.append(hidden_problem(rel))
             else:
                 kept_dirs.append(name)
         dirs[:] = sorted(kept_dirs)
@@ -82,6 +111,9 @@ def dist_entries(dist, excludes=(), excluded=None):
             if name in names and is_excluded(rel, excludes):
                 if excluded is not None:
                     excluded.append(rel)
+                continue
+            if is_hidden(rel) and not hidden:
+                problems.append(hidden_problem(rel))
                 continue
             mode = os.lstat(path).st_mode
             if stat.S_ISLNK(mode):
@@ -108,7 +140,7 @@ def make_bundle(dist, files, bundle_path):
     paths relative to `dist`. A directory is added alone, its files one by
     one, so nothing outside `files` enters the archive.
     """
-    with tarfile.open(bundle_path, "w:gz") as tar:
+    with tarfile.open(bundle_path, "w:gz", compresslevel=GZIP_LEVEL) as tar:
         for rel in files:
             tar.add(os.path.join(dist, rel), arcname=rel, recursive=False, filter=_no_owner)
 
