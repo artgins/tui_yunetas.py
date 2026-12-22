@@ -1399,8 +1399,10 @@ def upgrade_yunos(
       6. With --check-after N: wait N seconds, then check-yunos with since=
          the start of this run. Each yuno that is not ok is printed with its
          verdict (not running, wrong release, not playing, restarted), and
-         the exit code is 1. An agent older than SDK 7.34.40 has no
-         check-yunos: the check is said to be not available.
+         the exit code is 1. It is 1 too when the check could not be made
+         (no answer, an error of the agent). An agent older than SDK 7.34.40
+         has no check-yunos: the check is said to be not available, and the
+         exit code is 0.
     """
     started_at = int(time.time())
     ycommand = ycommand_path()
@@ -1530,16 +1532,24 @@ def ask_check_yunos(ycommand, url, since):
     return res.stdout or ""
 
 
+def say_check_not_made(since):
+    print(f"[red]   The check could not be made. The new releases are promoted: ask the agent "
+          f"again with 'check-yunos since={since}'.[/red]")
+
+
 def check_yunos_after_upgrade(ycommand, url, since):
     """
     Step 6 of upgrade-yunos: ask the agent whether the deploy went well
     (check-yunos, SDK 7.34.40+), counting the opens of each yuno after
-    `since`. True when every yuno is ok, False when one is not (each such
-    yuno printed), None when the agent cannot say (said).
+    `since`. True when every yuno is ok. False when one is not (each such
+    yuno printed), and when the check could not be made (said): a deploy that
+    nobody checked is not a good one. None when the agent has no check-yunos
+    (said).
     """
     out = ask_check_yunos(ycommand, url, since)
     if out is None:
-        return None
+        say_check_not_made(since)
+        return False
     text = _ANSI_RE.sub("", out)
     if "command not available" in text:
         print("[yellow]   The agent has no check-yunos (it comes with SDK 7.34.40): "
@@ -1551,7 +1561,8 @@ def check_yunos_after_upgrade(ycommand, url, since):
         data = None
     if not isinstance(data, dict) or not isinstance(data.get("yunos"), list):
         print(f"[red]   ERROR: check-yunos gave no data: {escape(text.strip()[:300])}[/red]")
-        return None
+        say_check_not_made(since)
+        return False
     for row in data["yunos"]:
         if row.get("verdict") != "ok":
             print(f"[red]   {row.get('id')} {row.get('yuno_role')}^{row.get('yuno_name')} "

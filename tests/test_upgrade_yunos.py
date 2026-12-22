@@ -171,6 +171,18 @@ class CheckAfterTest(unittest.TestCase):
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("has no check-yunos", result.output)
 
+    def test_a_check_that_could_not_be_made_fails(self):
+        for answer in (
+            None,                                                               # ycommand did not run
+            "",                                                                 # no answer
+            "ERROR -1: yuneta_agent^x: No permission to execute 'check-yunos'",
+            '{"all_ok": true}',                                                 # not the data of check-yunos
+        ):
+            result = self.run_with(answer)
+            self.assertEqual(result.exit_code, 1, f"{answer!r}: {result.output}")
+            self.assertIn("The check could not be made", result.output)
+            self.assertNotIn("all ok", result.output)
+
     def test_dry_run_asks_no_check(self):
         result = self.run_with("{}", extra=("-n",))
         self.assertEqual(result.exit_code, 0, result.output)

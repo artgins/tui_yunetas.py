@@ -458,13 +458,12 @@ yunetas sync                  # = sync-binaries + sync-configs
 yunetas upgrade-yunos         # find-new-yunos (confirm) -> snapshot -> deactivate-snap
 ```
 
-`sync` installs a new version next to the old one and does not activate it;
+`sync` installs a new version next to the old one and does not activate it.
 `upgrade-yunos` is the promote step. It previews `find-new-yunos` first and
-stops there when there is nothing new, then asks, then shoots a rollback
-snapshot (idempotent by name; reuses an already-active snap instead of
-stacking a new one; `--no-snap` to skip), then runs `create=1`, then
-`deactivate-snap` triggers `restart_nodes()` on the agent. Preview the steps
-with `-n`.
+stops there when there is nothing new. Then it asks, and shoots a rollback
+snapshot (`--no-snap` skips it). A snap of that name is not shot twice, and an
+active snap is used again. Then it runs `create=1`, and `deactivate-snap`
+triggers `restart_nodes()` on the agent. Preview the steps with `-n`.
 
 With `--check-after N` (CLI 1.7.3, SDK 7.34.40), it then waits `N` seconds
 and asks the agent whether the deploy went well (`check-yunos`, counting
@@ -476,7 +475,9 @@ the exit code is 1:
 yunetas upgrade-yunos -y --check-after 30
 ```
 
-An older agent has no `check-yunos`: the CLI says that the check is not
+The exit code is 1 too when the CLI cannot make the check: `ycommand` got no
+answer, or the agent refused the command. The CLI says so. Up to CLI 1.7.7
+the exit code was 0 there. An older agent has no `check-yunos`: the CLI says that the check is not
 available, and the exit code stays 0.
 
 A row that the agent marks `already registered, pending promotion
@@ -496,7 +497,7 @@ never promoted, SDK 7.25.5 and later) is counted apart. It needs no
 When every row is already registered, `create=1` is skipped and the command
 goes on to `deactivate-snap`.
 
-For a same-version hot-patch (no `APP_VERSION` bump) you don't need
+For a same-version hot-patch (no `APP_VERSION` bump) you do not need
 `upgrade-yunos`: `sync-binaries` stops each rebuilt yuno, overwrites its
 binary and starts it again (`--no-restart` to skip that).
 
