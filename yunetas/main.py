@@ -995,7 +995,7 @@ def register_node(
         1991, "--agent-port", help="Node-side agent port to tunnel to (default 1991)."
     ),
     issuer: Optional[str] = typer.Option(
-        None, "--issuer", "-I", help="OIDC issuer (wss:// nodes only)."
+        None, "--issuer", "-I", help="OIDC issuer, an https:// url (wss:// nodes only)."
     ),
     client_id: Optional[str] = typer.Option(
         None, "--client-id", "-Z", help="OAuth2 client_id (wss:// nodes only)."

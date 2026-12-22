@@ -10,11 +10,13 @@ copies of the login are three places for a fix to miss. Stdlib only, like the
 tools.
 """
 
+import ipaddress
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -59,8 +61,6 @@ def dim(s):
 #   ycommand output and versions
 # ----------------------------------------------------------------------------
 _ANSI_RE = re.compile(r"\033\[[0-9;]*m")
-
-
 _ERROR_ANSWER_RE = re.compile(r"^ERROR( -?\d+)?:", re.MULTILINE)
 
 
@@ -72,6 +72,8 @@ def is_error_answer(out):
     in the data or in a comment, is not a failure.
     """
     return bool(_ERROR_ANSWER_RE.search(_ANSI_RE.sub("", out or "")))
+
+
 def parse_leading_json(text):
     """
     ycommand wraps the JSON payload with a leading blank line and a trailing
@@ -142,15 +144,53 @@ def cmp_versions(a, b):
 #   password grant), then thread the resulting jwt through `-j` to every
 #   invocation. This is what lets these scripts drive a REMOTE wss:// agent
 #   with SSH disabled.
+#
+#   The password goes to the token endpoint, and the discovery document says
+#   which one that is: both must come and go over https. Plain http only for an
+#   IdP on this machine (a test Keycloak).
+def is_loopback_host(host):
+    """True for localhost and for an address of the loopback (127.0.0.0/8, ::1)."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host or "").is_loopback
+    except ValueError:
+        return False
+
+
+def require_private_url(url):
+    """Raise RuntimeError unless `url` is https, or http to this machine."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme == "https":
+        return
+    if parts.scheme == "http" and is_loopback_host(parts.hostname):
+        return
+    raise RuntimeError("%s is not https: the login does not use it (http is taken only for "
+                       "localhost)" % url)
+
+
+class _PrivateRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only to an url that require_private_url() takes."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        require_private_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 def _http_json(url, data=None, timeout=30):
-    """GET (data=None) or form-urlencoded POST, returning parsed JSON."""
+    """
+    GET (data=None) or form-urlencoded POST, returning parsed JSON. The url,
+    and each redirect of it, must be https (require_private_url()).
+    """
+    require_private_url(url)
     body = None
     headers = {}
     if data is not None:
         body = urllib.parse.urlencode(data).encode("utf-8")
         headers["Content-Type"] = "application/x-www-form-urlencoded"
     req = urllib.request.Request(url, data=body, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    opener = urllib.request.build_opener(_PrivateRedirect)
+    with opener.open(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -164,13 +204,106 @@ def discover_token_endpoint(issuer, timeout=30):
     return ep
 
 
+#   A token lives some minutes (5 by default in Keycloak) and one run can be
+#   longer: publish-gui on a slow line, `upgrade-yunos --check-after 300`, a
+#   round of sync-binaries. So the logins of this process are kept, by the
+#   token that obtain_jwt() returned, and jwt_args() asks fresh_jwt() for the
+#   one to use. A token that the operator gave is used as it is.
+RENEW_MARGIN = 30.0     # seconds: a token with less than this left is renewed
+_LOGINS = {}            # the token that obtain_jwt() returned -> its Login
+
+
+class LoginError(Exception):
+    """A login that failed, with the reason."""
+
+
+class Login:
+    """
+    One OAuth2 login (password grant) of this process: its last token and
+    when it ends. The life of a token is the `expires_in` of the answer,
+    counted with the monotonic clock from before the request; an IdP that
+    does not say it gives a token that is never renewed.
+    """
+
+    def __init__(self, args):
+        self.args = args
+        self.token_endpoint = args.token_endpoint
+        self.jwt = None
+        self.renew_at = None
+
+    def discover(self):
+        """Know the token endpoint; raise LoginError when it cannot be known."""
+        if self.token_endpoint:
+            return
+        try:
+            self.token_endpoint = discover_token_endpoint(self.args.issuer)
+        except Exception as e:
+            raise LoginError("OIDC discovery failed: %s" % e)
+
+    def grant(self):
+        """Get a token with the password; raise LoginError when there is none."""
+        form = {
+            "grant_type": "password",
+            "client_id": self.args.client_id or "",
+            "username": self.args.user_id,
+            "password": self.args.user_passw,
+        }
+        if self.args.client_secret:
+            form["client_secret"] = self.args.client_secret
+        asked_at = time.monotonic()
+        try:
+            tok = _http_json(self.token_endpoint, data=form)
+        except urllib.error.HTTPError as e:
+            detail = ""
+            try:
+                detail = e.read().decode("utf-8", "replace")
+            except Exception:
+                pass
+            raise LoginError("OAuth2 login failed (HTTP %s): %s" % (e.code, detail or e.reason))
+        except Exception as e:
+            raise LoginError("OAuth2 login failed: %s" % e)
+        jwt = tok.get("access_token") if isinstance(tok, dict) else None
+        if not isinstance(jwt, str) or not jwt:
+            raise LoginError("token endpoint returned no access_token (or not a string).")
+        self.jwt = jwt
+        self.renew_at = None
+        life = tok.get("expires_in")
+        if isinstance(life, (int, float)) and not isinstance(life, bool) and life > 0:
+            self.renew_at = asked_at + life - min(RENEW_MARGIN, life / 2)
+
+    def fresh(self):
+        """The token to use now: the last one, or a new one when it is near its end."""
+        if self.renew_at is not None and time.monotonic() >= self.renew_at:
+            try:
+                self.grant()
+            except LoginError as e:
+                #   Not the end of the run: a yuno can be stopped, waiting
+                #   for its run-yuno. The next call asks again.
+                print(yellow("WARNING: cannot renew the token, going on with the old one: %s" % e))
+        return self.jwt
+
+
+def fresh_jwt(jwt):
+    """
+    The token for a call made now, from the one that obtain_jwt() returned:
+    renewed when it is near its end. A token of no login of this process
+    (--jwt, $YUNETA_OAUTH_JWT) is returned as it is.
+    """
+    login = _LOGINS.get(jwt)
+    if login is None:
+        return jwt
+    return login.fresh()
+
+
 def obtain_jwt(args):
     """
     Return one jwt to reuse on every ycommand call, or None for a local/
     unauthenticated run:
       * --jwt given                                 -> used verbatim.
       * $YUNETA_OAUTH_JWT, with a wss:// url        -> used verbatim.
-      * user-id + passw + (issuer | token-endpoint) -> password grant, once.
+      * user-id + passw + (issuer | token-endpoint) -> password grant, once,
+                                                       and again near the end
+                                                       of the token (fresh_jwt()).
       * otherwise                                   -> None (local ws:// needs none).
     The variable is not taken for a ws:// url: an agent reached through an
     SSH tunnel trusts its loopback, and a token it does not accept would
@@ -182,38 +315,16 @@ def obtain_jwt(args):
         return os.environ[ENV_OAUTH_JWT]
     if not (args.user_id and args.user_passw and (args.issuer or args.token_endpoint)):
         return None
+    login = Login(args)
     try:
-        token_endpoint = args.token_endpoint or discover_token_endpoint(args.issuer)
-    except Exception as e:
-        print(red("ERROR: OIDC discovery failed: %s" % e))
+        login.discover()
+        print(dim("authenticating once at %s ..." % login.token_endpoint))
+        login.grant()
+    except LoginError as e:
+        print(red("ERROR: %s" % e))
         sys.exit(2)
-    form = {
-        "grant_type": "password",
-        "client_id": args.client_id or "",
-        "username": args.user_id,
-        "password": args.user_passw,
-    }
-    if args.client_secret:
-        form["client_secret"] = args.client_secret
-    print(dim("authenticating once at %s ..." % token_endpoint))
-    try:
-        tok = _http_json(token_endpoint, data=form)
-    except urllib.error.HTTPError as e:
-        detail = ""
-        try:
-            detail = e.read().decode("utf-8", "replace")
-        except Exception:
-            pass
-        print(red("ERROR: OAuth2 login failed (HTTP %s): %s" % (e.code, detail or e.reason)))
-        sys.exit(2)
-    except Exception as e:
-        print(red("ERROR: OAuth2 login failed: %s" % e))
-        sys.exit(2)
-    jwt = tok.get("access_token") if isinstance(tok, dict) else None
-    if not isinstance(jwt, str) or not jwt:
-        print(red("ERROR: token endpoint returned no access_token (or not a string)."))
-        sys.exit(2)
-    return jwt
+    _LOGINS[login.jwt] = login
+    return login.jwt
 
 
 # ----------------------------------------------------------------------------
@@ -260,10 +371,13 @@ def jwt_args(ycommand, jwt):
     The arguments that give `jwt` to a ycommand call of this process, [] when
     there is none. With a ycommand that takes --jwt-env the jwt is put in
     $YUNETA_YCOMMAND_JWT of THIS process, which its ycommand calls inherit,
-    and the arguments only name the variable. Else `-j <jwt>`.
+    and the arguments only name the variable. Else `-j <jwt>`. A token of a
+    login of this process is renewed first when it is near its end
+    (fresh_jwt()).
     """
     if not jwt:
         return []
+    jwt = fresh_jwt(jwt)
     if ycommand_takes_jwt_env(ycommand):
         os.environ[ENV_YCOMMAND_JWT] = jwt
         return ["--jwt-env", ENV_YCOMMAND_JWT]
@@ -306,10 +420,11 @@ def add_agent_arguments(ap):
                     help="path to ycommand (default: search PATH).")
 
     auth = ap.add_argument_group(
-        "OAuth2 (remote wss:// agent; logs in ONCE, reuses the token via -j)")
+        "OAuth2 (remote wss:// agent; logs in once, and reuses the token)")
     auth.add_argument("-I", "--issuer", default=None,
                       help="OIDC issuer for discovery, e.g. "
-                           "https://auth.artgins.com/realms/artgins")
+                           "https://auth.example.com/realms/myrealm (https; http only for "
+                           "localhost)")
     auth.add_argument("-T", "--token-endpoint", default=None,
                       help="explicit token endpoint (skips discovery).")
     auth.add_argument("-Z", "--client-id", default=None, help="OAuth2 client_id.")

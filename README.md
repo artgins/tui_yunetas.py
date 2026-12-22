@@ -579,15 +579,31 @@ yunetas upgrade-yunos --node prod
 ```
 
 The registry stores where a node is and which identity you present, never a
-credential. The password comes from `$YUNETA_OAUTH_PASSW` (and the secret of
+credential. The CLI reads the password from `$YUNETA_OAUTH_PASSW` (and the secret of
 a confidential client from `$YUNETA_OAUTH_CLIENT_SECRET`). The CLI never puts
 them on a command line, where any local user reads them in `ps`: the agent
 tools inherit them in the environment, and the CLI's own `ycommand` calls log
 in once and carry the token. The token is not on a command line either
 (1.1.2): each `ycommand` call gets it in its environment (`--jwt-env`), and a
 `$YUNETA_OAUTH_JWT` you give is inherited by the tools. This needs a
-`ycommand` that takes `--jwt-env` (the SDK after 7.33.0); with an older one
+`ycommand` that takes `--jwt-env` (the SDK after 7.33.0). With an older one
 the token still goes as `-j <jwt>`, readable in `ps` while each call runs.
+
+A token lives some minutes, and a command can take longer. After CLI 1.7.7
+the CLI and the agent tools log in again before a call when the token has
+less than 30 seconds left. If that login fails, they say so and go on with
+the token that they have. They do not renew a `$YUNETA_OAUTH_JWT`, because
+only its owner can.
+
+The issuer must be an `https://` url, because the password goes to it. The
+CLI refuses an `http://` url, also when the discovery document or a redirect
+gives it. It takes `http://` only for an IdP on this machine (`localhost`,
+`127.0.0.1`):
+
+```shell
+yunetas register-node lab --url wss://lab:1993 \
+    -I http://localhost:8080/realms/test -Z lab -x me@example.com
+```
 
 A node whose agent listens only on its loopback (ws:// on 1991, the default)
 can be reached over SSH instead, with no OAuth2:
@@ -598,7 +614,7 @@ yunetas sync -n --node edge
 yunetas sync --node prod --tunnel                  # a node with --url AND --ssh: force the tunnel
 ```
 
-The target is `host` or `user@host`; one that starts with `-` or has a blank
+The target is `host` or `user@host`. One that starts with `-` or has a blank
 is refused. **Use `--ssh` only on a machine that is yours alone.** The agent
 takes whoever is on its loopback for the local user `yuneta`, and the tunnel
 is `ssh -L 127.0.0.1:<port>:127.0.0.1:1991`: while a command runs, any local
