@@ -1,5 +1,10 @@
 # **Changelog**
 
+## Unreleased
+- `yunetas upgrade-yunos --check-after N` waits until the agent ended the
+  restart, and then counts its `N` seconds. An agent of SDK 7.38.0 says it
+  (`restarting` of `check-yunos`). With an older agent nothing changes.
+
 ## 1.7.8 -- 22-Dec-2026
 - **`yunetas upgrade-yunos --check-after` exits with 1 when it cannot make the
   check.** It exited with 0, as after a good check.

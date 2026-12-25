@@ -1396,7 +1396,8 @@ def upgrade_yunos(
          reload), promoting the newest release of every yuno. An agent of
          SDK 7.28.11 or later restarts only the yunos whose launch changed;
          an older one SIGKILLs and restarts every yuno of the node.
-      6. With --check-after N: wait N seconds, then check-yunos with since=
+      6. With --check-after N: wait until the agent ended the restart (SDK
+         7.38.0+ says it), wait N seconds, then check-yunos with since=
          the start of this run. Each yuno that is not ok is printed with its
          verdict (not running, wrong release, not playing, restarted), and
          the exit code is 1. It is 1 too when the check could not be made
@@ -1510,20 +1511,53 @@ def upgrade_yunos(
 
     # 6) check-yunos after a wait: whether the deploy went well.
     if check_after is not None:
+        wait_restart_end(ycommand, url, started_at)
         print(f"Waiting {check_after} s for the yunos to come up...")
         time.sleep(check_after)
         if check_yunos_after_upgrade(ycommand, url, started_at) is False:
             raise typer.Exit(code=1)
 
 
-def ask_check_yunos(ycommand, url, since):
+RESTART_WAIT_MAX = 900  # seconds: more than the agent waits for the yunos that it stopped
+
+
+def wait_restart_end(ycommand, url, since):
+    """
+    Wait until the restart of deactivate-snap ended: `restarting` of
+    check-yunos (SDK 7.38.0+) is true while a yuno that the agent stopped is
+    not gone, or not launched again. With an orderly stop
+    (timeout_orderly_stop of the agent) that can be longer than the wait of
+    --check-after. An agent that does not say it is not waited for.
+    """
+    said = False
+    until = time.monotonic() + RESTART_WAIT_MAX
+    while True:
+        out = ask_check_yunos(ycommand, url, since, quiet=said)
+        try:
+            data = _parse_leading_json(_ANSI_RE.sub("", out or ""))
+        except (ValueError, json.JSONDecodeError):
+            return  # the check that follows says it
+        if not isinstance(data, dict) or not data.get("restarting"):
+            return
+        if time.monotonic() >= until:
+            print(f"[yellow]   The restart did not end in {RESTART_WAIT_MAX} s: checked as it is.[/yellow]")
+            return
+        if not said:
+            print("Waiting for the end of the restart...")
+            said = True
+        time.sleep(1)
+
+
+def ask_check_yunos(ycommand, url, since, quiet=False):
     """
     The stdout of `ycommand -c '*check-yunos since=<since>'` (the data as
-    json), or None when ycommand cannot run (said).
+    json), or None when ycommand cannot run (said). quiet: the command is not
+    printed.
     """
     cmd = [ycommand] + ycmd_conn_flags(url)
     cmd += ["-c", f"*check-yunos since={since}"]
-    print(f"[cyan]>> ycommand -c 'check-yunos since={since}'[/cyan]")
+    if not quiet:
+        print(f"[cyan]>> ycommand -c 'check-yunos since={since}'[/cyan]")
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:

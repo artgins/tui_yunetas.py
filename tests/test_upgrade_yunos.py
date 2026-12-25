@@ -130,10 +130,12 @@ class CheckAfterTest(unittest.TestCase):
         for name, value in self.saved.items():
             setattr(main, name, value)
 
-    def run_with(self, answer, extra=()):
-        def ask(ycommand, url, since):
+    def run_with(self, answer, extra=(), before=()):
+        """before: the answers that the agent gives first, one per question"""
+        answers = list(before)
+        def ask(ycommand, url, since, quiet=False):
             self.asked_since.append(since)
-            return answer
+            return answers.pop(0) if answers else answer
         main.ask_check_yunos = ask
         main.run_ycommand = FakeAgent([CREATE]).run_ycommand
         return CliRunner().invoke(main.app, ["upgrade-yunos", "-y", "--no-snap", "--check-after", "0", *extra])
@@ -153,7 +155,32 @@ class CheckAfterTest(unittest.TestCase):
         result = self.run_with(self.answer(rows))
         self.assertEqual(result.exit_code, 0, result.output)
         self.assertIn("all ok", result.output)
-        self.assertEqual(len(self.asked_since), 1)
+        self.assertEqual(len(self.asked_since), 2)  # does the restart go on, and the check
+        self.assertNotIn("Waiting for the end of the restart", result.output)
+
+    def test_the_restart_goes_on(self):
+        """Not checked until the agent says that the restart ended"""
+        rows = [{"id": "1", "yuno_role": "gate", "yuno_name": "one", "realm_id": "r", "verdict": "not running"}]
+        going_on = json.dumps({**json.loads(self.answer(rows)), "restarting": True})
+        rows = [{**rows[0], "verdict": "ok"}]
+        ended = json.dumps({**json.loads(self.answer(rows)), "restarting": False})
+        result = self.run_with(ended, before=[going_on, going_on])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(result.output.count("Waiting for the end of the restart"), 1)
+        self.assertIn("all ok", result.output)
+        self.assertEqual(len(self.asked_since), 4)
+
+    def test_a_restart_that_does_not_end_is_checked_as_it_is(self):
+        rows = [{"id": "1", "yuno_role": "gate", "yuno_name": "one", "realm_id": "r", "verdict": "not running"}]
+        going_on = json.dumps({**json.loads(self.answer(rows)), "restarting": True})
+        saved, main.RESTART_WAIT_MAX = main.RESTART_WAIT_MAX, 0
+        try:
+            result = self.run_with(going_on)
+        finally:
+            main.RESTART_WAIT_MAX = saved
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertIn("The restart did not end", result.output)
+        self.assertIn("NOT all ok", result.output)
 
     def test_a_yuno_restarted_fails(self):
         rows = [
