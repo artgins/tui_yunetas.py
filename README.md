@@ -485,6 +485,15 @@ yunetas upgrade-yunos -y --check-after 30
 An agent of SDK 7.38.0 also says whether its restart goes on. The CLI (1.7.9)
 waits for its end, 15 minutes at most, and then counts the `N` seconds.
 
+From SDK 7.38.0 the agent refuses the promotion when a yuno that it has to
+restart says that it is busy. It then restarts nothing, and the exit code is 1.
+The new rows stay registered. Run the command again when the yuno ends its work.
+To restart it now, and lose its work (CLI 1.7.9):
+
+```bash
+yunetas upgrade-yunos -y --ignore-busy
+```
+
 The exit code is 1 too when the CLI cannot make the check: `ycommand` got no
 answer, or the agent refused the command. The CLI says so. Up to CLI 1.7.7
 the exit code was 0 there. An older agent has no `check-yunos`: the CLI says that the check is not

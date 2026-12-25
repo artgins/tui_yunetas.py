@@ -1373,6 +1373,11 @@ def upgrade_yunos(
         help="Seconds to wait after the promotion, then ask the agent whether the deploy went well "
              "(check-yunos, SDK 7.34.40+). The exit code is 1 when a yuno is not ok."
     ),
+    ignore_busy: bool = typer.Option(
+        False, "--ignore-busy",
+        help="Restart also the yunos that say that they are busy, and lose their work. "
+             "Without it, an agent of SDK 7.38.0+ refuses the promotion."
+    ),
 ):
     """
     Promote freshly installed binaries/configs to primary on an agent (the local one by default).
@@ -1396,6 +1401,10 @@ def upgrade_yunos(
          reload), promoting the newest release of every yuno. An agent of
          SDK 7.28.11 or later restarts only the yunos whose launch changed;
          an older one SIGKILLs and restarts every yuno of the node.
+         An agent of SDK 7.38.0 or later refuses it, and restarts nothing,
+         when a yuno that it would restart says that it is busy. The rows
+         stay registered: run upgrade-yunos again later, or with
+         --ignore-busy.
       6. With --check-after N: wait until the agent ended the restart (SDK
          7.38.0+ says it), wait N seconds, then check-yunos with since=
          the start of this run. Each yuno that is not ok is printed with its
@@ -1496,7 +1505,8 @@ def upgrade_yunos(
         _create_new_yuno_rows(ycommand, url, dry_run, to_create, registered)
 
     # 5) deactivate-snap -> restart_nodes() on the agent.
-    ok, _ = run_ycommand(ycommand, url, "deactivate-snap", dry_run)
+    promote = "deactivate-snap ignore_busy=1" if ignore_busy else "deactivate-snap"
+    ok, _ = run_ycommand(ycommand, url, promote, dry_run)
     if not ok and not dry_run:
         print("[red]Error: deactivate-snap failed.[/red]")
         raise typer.Exit(code=1)

@@ -83,6 +83,25 @@ class UpgradeYunosTest(unittest.TestCase):
         self.assertIn("0 created, 1 already registered", result.output)
         self.assertEqual(agent.asked, ["find-new-yunos", "deactivate-snap"])
 
+    def test_ignore_busy_goes_to_the_agent(self):
+        agent = FakeAgent([REGISTERED])
+        main.run_ycommand = agent.run_ycommand
+        result = CliRunner().invoke(main.app, ["upgrade-yunos", "-y", "--no-snap", "--ignore-busy"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(agent.asked, ["find-new-yunos", "deactivate-snap ignore_busy=1"])
+
+    def test_refused_promotion_is_an_error(self):
+        agent = FakeAgent([REGISTERED])
+
+        def refuses(ycommand, url, cmd_str, dry_run=False, timeout=300, echo_output=True):
+            ok, out = agent.run_ycommand(ycommand, url, cmd_str)
+            return (False, "") if cmd_str == "deactivate-snap" else (ok, out)
+
+        main.run_ycommand = refuses
+        result = CliRunner().invoke(main.app, ["upgrade-yunos", "-y", "--no-snap"])
+        self.assertEqual(result.exit_code, 1, result.output)
+        self.assertNotIn("upgrade-yunos done", result.output)
+
     def test_empty_preview_does_nothing(self):
         agent = FakeAgent([])
         result = self.run_upgrade(agent)

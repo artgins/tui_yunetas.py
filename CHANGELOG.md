@@ -4,6 +4,10 @@
 - `yunetas upgrade-yunos --check-after N` waits until the agent ended the
   restart, and then counts its `N` seconds. An agent of SDK 7.38.0 says it
   (`restarting` of `check-yunos`). With an older agent nothing changes.
+- `yunetas upgrade-yunos --ignore-busy` restarts also the yunos that say that
+  they are busy. Without it, an agent of SDK 7.38.0 refuses the promotion, and
+  the exit code is 1. An older agent does not know the parameter and refuses
+  the command.
 
 ## 1.7.8 -- 22-Dec-2026
 - **`yunetas upgrade-yunos --check-after` exits with 1 when it cannot make the
