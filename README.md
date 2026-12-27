@@ -103,6 +103,16 @@ The deploy commands exit with `1` when a push (or a restart they did) failed,
 so a script can tell. `sync` reads it: it does not push the configs after a
 failed binaries pass.
 
+`sync` takes the configs from the registered projects. On a node with no
+registered project it says that it pushes no configs, and it pushes only the
+binaries (since 1.8.0). Up to 1.7.9 it exited with `1` and pushed nothing. To
+push both there, give the directory of the configs:
+
+```shell
+yunetas sync                                  # no project: only the binaries
+yunetas sync --batches-dir /path/to/ops-repo  # the binaries, then its configs
+```
+
 `sync-binaries --role <role>` (repeatable) pushes only those roles. Without
 it, a change to one yuno can drag in every other binary that differs by a few
 bytes, because the local SDK is newer than the node's. A role that the agent

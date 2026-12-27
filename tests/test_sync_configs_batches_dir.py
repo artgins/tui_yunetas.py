@@ -9,6 +9,10 @@
 #   (up to 1.0.7 the --project was dropped without a word), and a directory
 #   named twice is synced once (up to 1.0.7, twice).
 #
+#   `sync` with no registered project pushes the binaries and says that it
+#   pushes no configs (up to 1.7.9 it exited 1 before the binaries), on a
+#   source node and on a package node.
+#
 import pytest
 import typer
 from typer.testing import CliRunner
@@ -23,9 +27,27 @@ def make_batches(root, hosts):
         (d / "foo.1.json").write_text('{"__version__": "1"}')
 
 
+@pytest.fixture(params=["source_node", "package_node"])
+def no_projects(monkeypatch, request):
+    monkeypatch.setattr(main, "load_registered_projects", lambda: [])
+    monkeypatch.setattr(main, "sdk_has_sources", lambda: request.param == "source_node")
+
+
 @pytest.fixture
-def no_projects(monkeypatch):
-    monkeypatch.setattr(main, "resolve_selection", lambda project, sdk_only: (False, []))
+def tools(monkeypatch):
+    """The tools that were run, in order; `tools.rc` is what each one answers."""
+    class Tools(list):
+        rc = 0
+
+    calls = Tools()
+
+    def run_agent_tool(script, args):
+        calls.append(script)
+        return calls.rc
+
+    monkeypatch.setattr(main, "run_agent_tool", run_agent_tool)
+    monkeypatch.setattr(main, "local_realm_ids", lambda url: {"a.example.com"})
+    return calls
 
 
 @pytest.fixture
@@ -122,3 +144,55 @@ def test_a_project_named_twice_is_synced_once(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "project_yunos_dir", lambda p: str(tmp_path / "yunos"))
     sources = main.config_sources(["myproject", "myproject"], None)
     assert sources == [("myproject", str(tmp_path / "yunos" / "batches"))]
+
+
+def flat(output):
+    """The output with the line breaks of rich undone."""
+    return " ".join(output.split())
+
+
+def test_sync_without_projects_pushes_the_binaries(no_projects, tools):
+    r = CliRunner().invoke(main.app, ["sync", "-n"])
+    assert r.exit_code == 0, r.output
+    assert tools == ["sync_binaries.py"]
+    out = flat(r.output)
+    assert out.index("NOT the configs") < out.index("== sync binaries ==")
+    assert "--batches-dir" in out
+    assert "Configs not synced" in out
+    assert "== sync configs ==" not in out
+
+
+def test_sync_without_projects_fails_when_the_binaries_fail(no_projects, tools):
+    tools.rc = 3
+    r = CliRunner().invoke(main.app, ["sync", "-n"])
+    assert r.exit_code == 3, r.output
+    assert tools == ["sync_binaries.py"]
+
+
+def test_sync_without_projects_and_with_batches_dir_pushes_both(tmp_path, no_projects, tools):
+    make_batches(tmp_path / "batches", ["a.example.com"])
+    r = CliRunner().invoke(main.app, ["sync", "--batches-dir", str(tmp_path), "-n"])
+    assert r.exit_code == 0, r.output
+    assert tools == ["sync_binaries.py", "sync_configs.py"]
+    assert "NOT the configs" not in flat(r.output)
+
+
+@pytest.mark.parametrize("args", [
+    ["sync", "-p", "nope"],
+    ["sync", "--host", "a.example.com"],
+    ["sync", "--batches-dir", "/nonexistent/batches"],
+    ["sync-configs"],
+])
+def test_configs_asked_for_and_not_there_is_an_error(no_projects, tools, args):
+    r = CliRunner().invoke(main.app, args + ["-n"])
+    assert r.exit_code == 1, r.output
+    assert tools == []
+
+
+def test_sync_with_a_project_pushes_both(tmp_path, monkeypatch, tools):
+    make_batches(tmp_path / "yunos" / "batches", ["a.example.com"])
+    monkeypatch.setattr(main, "load_registered_projects",
+                        lambda: [{"name": "myproject", "path": str(tmp_path)}])
+    r = CliRunner().invoke(main.app, ["sync", "-n"])
+    assert r.exit_code == 0, r.output
+    assert tools == ["sync_binaries.py", "sync_configs.py"]

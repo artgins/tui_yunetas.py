@@ -1,5 +1,16 @@
 # **Changelog**
 
+## 1.8.0 -- 27-Dec-2026
+- **`yunetas sync` pushes the binaries on a node with no registered project.**
+  It exited with 1 before it pushed them. It now says first that it pushes no
+  configs, then it runs `sync-binaries`, and it exits with 0 when the push goes
+  well. With `--batches-dir <dir>` it pushes both, as before.
+- `yunetas sync --host <host>` with no registered project is still an error,
+  because `--host` asks for configs. So is `sync-configs`.
+- `yunetas sync-configs` with no registered project says how to give the
+  configs (`--batches-dir`) on a node installed from the package too. It said
+  that there was nothing to do.
+
 ## 1.7.9 -- 25-Dec-2026
 - `yunetas upgrade-yunos --check-after N` waits until the agent ended the
   restart, and then counts its `N` seconds. An agent of SDK 7.38.0 says it

@@ -1247,8 +1247,12 @@ def sync(
     dry-run, -a all, OAuth2 options) are forwarded to BOTH tools; use the
     individual commands for tool-specific flags (--no-restart, -r, --yunos-dir).
     After 'sync', run 'upgrade-yunos' to promote the new releases.
+
+    With no project registered and no '--batches-dir' (a node that only has
+    the package of the SDK), it says so first and syncs only the binaries.
+    '--host' asks for configs, so there it is an error.
     """
-    sources = config_sources(project, batches_dir)
+    sources = config_sources(project, batches_dir, optional=not host)
 
     # One connection for BOTH pushes: with a tunnelled node this also means a
     # single SSH session, and — more importantly — binaries and configs cannot
@@ -1269,6 +1273,10 @@ def sync(
         if ret != 0:
             print("[red]sync-binaries failed; not syncing configs (would leave binaries and configs out of step).[/red]")
             raise typer.Exit(code=ret)
+
+        if not sources:
+            print("[yellow]Configs not synced: no projects registered.[/yellow]")
+            raise typer.Exit(code=0)
 
         # 2) Then configs.
         print("[cyan]== sync configs ==[/cyan]")
@@ -4716,7 +4724,7 @@ def resolve_batches_dir(path):
     return path
 
 
-def config_sources(project, batches_dirs):
+def config_sources(project, batches_dirs, optional=False):
     """
     Where the configs come from, as (name, batches_dir) pairs: the
     --batches-dir directories when given (no project needed: an operations
@@ -4724,7 +4732,9 @@ def config_sources(project, batches_dirs):
     yunos/batches/ of each selected registered project. --batches-dir takes
     the configs INSTEAD of the projects, so --project with it is refused. A
     directory reached twice (named twice, or by a symlink) is synced once.
-    Exits 1 when there is nothing to sync from, saying why.
+    With no project registered there is nothing to sync from: it says why and
+    exits 1, or returns [] when `optional` ('sync', which still has the
+    binaries to push).
     """
     if batches_dirs and project:
         print("[red]Error: --batches-dir and --project cannot go together: "
@@ -4753,8 +4763,19 @@ def config_sources(project, batches_dirs):
                 sources.append((resolved, resolved))
         return sources
 
-    _, selected_projects = resolve_selection(project, False)
+    # Not resolve_selection() without names: on a package node it exits when no
+    # project is registered, because there is nothing to BUILD there.
+    if project:
+        _, selected_projects = resolve_selection(project, False)
+    else:
+        selected_projects = load_registered_projects()
     if not selected_projects:
+        if optional:
+            print("[yellow]No projects registered: only the binaries will be synced, "
+                  "NOT the configs. If a new binary needs a new config, give its "
+                  "directory of batches/<host>/ with '--batches-dir <dir>', or use "
+                  "'yunetas register-project <path>'.[/yellow]")
+            return []
         print("[yellow]No projects registered: nothing to take configs from. Use "
               "'yunetas register-project <path>', or '--batches-dir <dir>' for a "
               "directory of batches/<host>/ (an operations repository).[/yellow]")
