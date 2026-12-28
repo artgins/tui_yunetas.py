@@ -6,10 +6,13 @@
 #   main one fails; an agent that does not run is started, and a spare that
 #   does not run is started first; an agent in its systemd unit through
 #   `sudo -n systemctl restart`, one run by hand with --stop and its own
-#   command line; nothing for another user's agents.
-#   No process is touched: the state and every action are fakes.
+#   command line; another user's agents only in their units and with sudo.
+#   No agent is touched: the state and every action are fakes. The last test
+#   makes a process of its own.
 #
 import os
+import subprocess
+import sys
 import types
 
 import pytest
@@ -45,7 +48,20 @@ def fake(monkeypatch):
     restart_ok = {}
     start_ok = {}
 
-    monkeypatch.setattr(m, "agent_state", lambda name, role: states[name])
+    sudo = {"ready": False, "asked": 0}
+
+    def agent_state(name, role, as_owner=False):
+        s = dict(states[name])
+        if as_owner:
+            s["readable"] = True
+        return s
+
+    def sudo_ready():
+        sudo["asked"] += 1
+        return sudo["ready"]
+
+    monkeypatch.setattr(m, "agent_state", agent_state)
+    monkeypatch.setattr(m, "sudo_ready", sudo_ready)
     monkeypatch.setattr(m, "agent_disk_version", lambda name: "7.99.0")
     monkeypatch.setattr(m, "backup_running_agent", lambda s: log.append(("backup", s["name"])) or "/bak")
 
@@ -67,8 +83,8 @@ def fake(monkeypatch):
     monkeypatch.setattr(m, "unit_exists", lambda name: False)
     monkeypatch.setattr(m, "agent_binary_uid", lambda name: ME)
     # After a failed restart the command looks again: by default no agent runs.
-    monkeypatch.setattr(m, "agent_processes", lambda name: [])
-    return types.SimpleNamespace(log=log, states=states, answers=answers,
+    monkeypatch.setattr(m, "agent_processes", lambda name, as_owner=False: [])
+    return types.SimpleNamespace(log=log, states=states, answers=answers, sudo=sudo,
                                  restart_ok=restart_ok, start_ok=start_ok)
 
 
@@ -215,7 +231,7 @@ def test_a_failed_main_that_still_runs_is_not_called_gone(fake, monkeypatch):
     fake.start_ok["yuneta_agent22"] = False
     fake.restart_ok["yuneta_agent"] = False
     monkeypatch.setattr(m, "agent_processes",
-                        lambda name: [{"pid": 100}] if name == "yuneta_agent" else [])
+                        lambda name, as_owner=False: [{"pid": 100}] if name == "yuneta_agent" else [])
     r = run("--without-spare")
     assert r.exit_code == 1
     assert "NO agent" not in r.output
@@ -229,7 +245,7 @@ def test_a_failed_main_that_came_up_new_is_not_called_the_old_one(fake, monkeypa
     fake.start_ok["yuneta_agent22"] = False
     fake.restart_ok["yuneta_agent"] = False
     monkeypatch.setattr(m, "agent_processes",
-                        lambda name: [{"pid": 300}] if name == "yuneta_agent" else [])
+                        lambda name, as_owner=False: [{"pid": 300}] if name == "yuneta_agent" else [])
     r = run("--without-spare")
     assert r.exit_code == 1
     assert "binary it ran before" not in r.output
@@ -252,6 +268,109 @@ def test_another_users_agents_are_refused(fake):
     assert r.exit_code == 1
     assert "Run this command as" in r.output
     assert fake.log == []
+
+
+def of_yuneta(**kw):
+    return dict({"uid": ME + 1, "readable": False, "in_unit": True}, **kw)
+
+
+def test_another_users_agents_in_their_units_are_restarted_with_sudo(fake):
+    # A developer builds with their own user; the package runs the agents as yuneta.
+    both(fake, main=of_yuneta(), spare=of_yuneta())
+    fake.sudo["ready"] = True
+    r = run()
+    assert r.exit_code == 0, r.output
+    assert fake.sudo["asked"] == 1
+    assert "STALE" in r.output and "cannot tell" not in r.output
+    assert fake.log == [
+        ("backup", "yuneta_agent"),
+        ("restart", "yuneta_agent", "unit", False),
+        ("answers",),
+        ("backup", "yuneta_agent22"),
+        ("restart", "yuneta_agent22", "unit", False),
+    ]
+
+
+def test_another_users_agents_in_their_units_need_sudo(fake):
+    both(fake, main=of_yuneta(), spare=of_yuneta())
+    r = run()
+    assert r.exit_code == 1
+    assert "can use sudo" in " ".join(r.output.split())
+    assert fake.log == []
+
+
+def test_one_agent_of_another_user_by_hand_refuses_both(fake):
+    both(fake, main=of_yuneta(), spare=of_yuneta(in_unit=False))
+    fake.sudo["ready"] = True
+    r = run()
+    assert r.exit_code == 1
+    assert "Run this command as" in r.output
+    assert fake.log == []
+
+
+def test_root_does_not_restart_the_agents_of_yuneta(fake, monkeypatch):
+    # The copy of the old binary would belong to root in a directory of yuneta.
+    both(fake, main=of_yuneta(readable=True), spare=of_yuneta(readable=True))
+    monkeypatch.setattr(m.os, "geteuid", lambda: 0)
+    r = run()
+    assert r.exit_code == 1
+    assert "Run this command as" in r.output
+    assert fake.sudo["asked"] == 0
+    assert fake.log == []
+
+
+def test_sudo_is_asked_when_a_unit_is_restarted_or_started(fake, monkeypatch):
+    # `sudo -n` fails when sudo wants a password that nobody gave yet.
+    both(fake, main={"in_unit": True}, spare={"in_unit": True})
+    r = run()
+    assert r.exit_code == 0, r.output
+    assert fake.sudo["asked"] == 1
+    both(fake, main={"running": False}, spare={"running": False})
+    monkeypatch.setattr(m, "unit_exists", lambda name: True)
+    r = run()
+    assert r.exit_code == 0, r.output
+    assert fake.sudo["asked"] == 2
+
+
+def test_agents_run_by_hand_need_no_sudo(fake):
+    both(fake)
+    r = run()
+    assert r.exit_code == 0, r.output
+    assert fake.sudo["asked"] == 0
+
+
+def test_a_started_agent_of_another_user_is_seen_to_run(monkeypatch):
+    # Up to 1.8.1 its exe could not be read, so a start that went well was
+    # said to be a failure, one minute later.
+    seen = []
+
+    def agent_processes(name, as_owner=False):
+        seen.append(as_owner)
+        return [{"pid": 7, "exe": "/yuneta/agent/x" if as_owner else None, "stale": False}]
+
+    monkeypatch.setattr(m, "agent_processes", agent_processes)
+    monkeypatch.setattr(m.time, "sleep", lambda s: None)
+    assert m.wait_agent_up("yuneta_agent", [])
+    assert seen[0] is True
+
+
+def test_the_running_binary_of_another_user_is_kept_through_sudo(tmp_path, monkeypatch):
+    calls = []
+    real_run = m.subprocess.run
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return real_run(["printf", "the old agent"], **kw)
+
+    monkeypatch.setattr(m, "is_development_machine", lambda: False)
+    monkeypatch.setattr(m, "AGENT_BACKUP_DIR", str(tmp_path / "backups"))
+    monkeypatch.setattr(m.os, "access", lambda path, mode: False)
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    assert m.backup_running_agent(state("yuneta_agent", "main", uid=1234))
+    assert calls == [["sudo", "-n", "-u", "#1234", "cat", "/proc/100/exe"]]
+    kept = tmp_path / "backups" / "yuneta_agent"
+    assert kept.read_text() == "the old agent"
+    assert (tmp_path / "backups").stat().st_mode & 0o7777 == 0o2775
 
 
 def test_a_start_by_hand_as_root_is_refused(fake, monkeypatch):
@@ -589,3 +708,21 @@ def test_backup_that_cannot_be_made(agent_dir):
     write_agent22_json(agent_dir, {})
     (agent_dir / "backups").write_text("a file where the directory goes")
     assert m.backup_running_agent(running_state("yuneta_agent")) is False
+
+
+def test_a_process_that_ended_is_not_an_agent(tmp_path):
+    # In a container with no init the old agent stays as a zombie, with its name.
+    exe = tmp_path / "ended_agent"
+    exe.symlink_to(os.path.realpath(sys.executable))
+    child = subprocess.Popen([str(exe), "-S", "-c", "print(1, flush=True); input()"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert child.stdout.readline() == b"1\n"
+        assert [p["pid"] for p in m.agent_processes("ended_agent")] == [child.pid]
+        child.kill()
+        os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+        assert os.path.exists(f"/proc/{child.pid}")
+        assert m.agent_processes("ended_agent") == []
+    finally:
+        child.kill()
+        child.communicate()

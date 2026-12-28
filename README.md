@@ -141,6 +141,11 @@ removes the `.git` that it made, so you can run it again. When only the update
 of the submodules fails, the tree stays checked out: run
 `git submodule update --init --recursive` again in the SDK.
 
+The package gives that directory to the user `yuneta`, and git refuses a
+directory of another user (*"detected dubious ownership"*). When you run the
+command with your own user, it first adds the directory to `safe.directory` of
+your git configuration (`git config --global`), and says so (1.8.2+).
+
 After the checkout, the command lists the files of the package that the tag
 does not have or that differ from it (`git status --short`). When the tag is
 the version of the package, the list is empty. With a tag, HEAD is detached,
@@ -343,9 +348,14 @@ exits 1, because the spare does not run.
 An agent in its systemd unit is restarted with `sudo -n systemctl restart`. An
 agent run by hand is restarted with `--stop` and its own command line again. An
 agent that does not run is started with `sudo -n systemctl start`, or with
-`--start` and `/yuneta/agent/<agent>.json` on a node with no unit. Run the
-command as the user that owns the agents. A start with `--start` is refused to
-root: the agent runs as the user that starts it.
+`--start` and `/yuneta/agent/<agent>.json` on a node with no unit.
+
+Run the command as the user of the agents, or as your own user when both agents
+run in their systemd units (1.8.2+). It then uses `sudo`, which asks for your
+password on a terminal, and the agents run as their own user again. An agent
+that runs outside its unit is restarted only by its own user. A start with
+`--start` is refused to root. In both cases the agent runs as the user that
+starts it.
 
 The command is never automatic. The release suite builds on a node in a
 worktree of its own, and an automatic restart loads that build into the agents

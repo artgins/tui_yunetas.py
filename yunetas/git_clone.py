@@ -70,6 +70,25 @@ def sdk_dir_state(base):
     return "other"
 
 
+def trust_repository(base):
+    """
+    Let this user run git in `base`, a directory of another user: the package
+    gives it to yuneta, and a developer works there as a member of the group.
+    git refuses it ("dubious ownership") unless the global configuration of
+    the user names it in safe.directory. Answers (added, error).
+    """
+    if os.stat(base).st_uid == os.geteuid():
+        return False, None
+    path = os.path.realpath(base)
+    _, out, _ = run_git("/", "config", "--global", "--get-all", "safe.directory")
+    if any(line in ("*", path) for line in out.splitlines()):
+        return False, None
+    rc, _, err = run_git("/", "config", "--global", "--add", "safe.directory", path)
+    if rc != 0:
+        return False, git_error(rc, err, "cannot set safe.directory in the git configuration")
+    return True, None
+
+
 def clone_sdk(base, url, main):
     """
     Put the SDK repository into `base`. Answers a dict:
@@ -78,11 +97,14 @@ def clone_sdk(base, url, main):
         reason   why it was skipped, refused or failed (None otherwise),
         ref      the tag, or "main",
         differs  the lines of `git status --short` after a tag (files of the
-                 package that are not those of the tag).
+                 package that are not those of the tag),
+        trusted  True when `base` is another user's and this call added it to
+                 safe.directory of the git configuration of this user.
 
     The output of git goes to the terminal as it comes.
     """
-    result = {"status": None, "reason": None, "ref": None, "differs": []}
+    result = {"status": None, "reason": None, "ref": None, "differs": [],
+              "trusted": False}
     state = sdk_dir_state(base)
     if state == "checkout":
         result["status"] = "skipped"
@@ -117,6 +139,11 @@ def clone_sdk(base, url, main):
         result["reason"] = why
         return result
 
+    result["trusted"], err = trust_repository(base)
+    if err:
+        result["status"] = "failed"
+        result["reason"] = err
+        return result
     rc, _, err = run_git(base, "init", "-q")
     if rc != 0:
         return undo(git_error(rc, err, "git init failed"))

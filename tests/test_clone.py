@@ -12,6 +12,8 @@
 #   All Rights Reserved.
 #
 import json
+import os
+import subprocess
 
 import pytest
 from typer.testing import CliRunner
@@ -153,6 +155,24 @@ def test_an_empty_directory_takes_the_sdk_too(sdk_remote, tmp_path):
     r = gc.clone_sdk(str(empty), str(sdk_remote), main=True)
     assert r["status"] == "cloned", r
     assert (empty / "YUNETA_VERSION").exists()
+
+
+def test_a_sparse_sdk_of_another_user_is_trusted_once(sdk_remote, sparse, monkeypatch):
+    # The package gives the directory to yuneta; git refuses it to a developer.
+    def trusted():
+        out = subprocess.run(["git", "config", "--global", "--get-all", "safe.directory"],
+                             capture_output=True, text=True, cwd=str(sparse)).stdout
+        return out.splitlines()
+
+    assert gc.trust_repository(str(sparse)) == (False, None)      # the own directory
+    assert trusted() == []
+    other = os.geteuid() + 1
+    monkeypatch.setattr(gc.os, "geteuid", lambda: other)
+    r = gc.clone_sdk(str(sparse), str(sdk_remote), False)
+    assert r["status"] == "cloned", r
+    assert r["trusted"]
+    assert trusted() == [os.path.realpath(sparse)]
+    assert gc.trust_repository(str(sparse)) == (False, None)
 
 
 def test_the_command_says_what_to_run_next(sdk_remote, sparse, monkeypatch):

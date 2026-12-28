@@ -1,5 +1,23 @@
 # **Changelog**
 
+## 1.8.2 -- 28-Dec-2026
+- **`yunetas clone-sdk` works with your own user.** The package gives
+  `/yuneta/development/yunetas` to the user `yuneta`, and git refused it to a
+  developer of the group (*"detected dubious ownership"*). The command now adds
+  the directory to `safe.directory` of your git configuration, and says so.
+- **`yunetas restart-agents` restarts the agents of `yuneta` for your own
+  user**, when they run in their systemd units. It refused them. It uses `sudo`,
+  which asks for your password on a terminal. An agent that runs outside its
+  unit is still restarted only by its own user.
+- `yunetas restart-agents` does not count a process that ended as an agent. In
+  a container with no init, the old agent stayed as a zombie and the restart
+  was said to fail.
+- `yunetas restart-agents` no longer says *"does not run after its start"* of an
+  agent of `yuneta` that it started with your own user. It could not see that
+  the agent ran.
+- After a build, `yunetas build` says to use `restart-agents` when the agents
+  run as another user.
+
 ## 1.8.1 -- 28-Dec-2026
 - **`yunetas upgrade-yunos --check-after` says why a yuno does not run.** Under
   a yuno that is `not running` or `restarted`, it prints how it ended and its

@@ -785,6 +785,9 @@ def clone_sdk(
     """
     print(f"[cyan]SDK[/cyan] ({YUNETAS_BASE})")
     r = git_clone.clone_sdk(YUNETAS_BASE, url, main_branch)
+    if r["trusted"]:
+        print(f"    {YUNETAS_BASE} belongs to another user: added to safe.directory of your "
+              f"git configuration (git config --global)")
     text = CLONE_STATUS_TEXT.get(r["status"], r["status"])
     if r["status"] == "cloned":
         print(f"    {text}: {escape(url)} at {escape(r['ref'])}")
@@ -809,7 +812,7 @@ def clone_sdk(
 
     # soft_wrap: the commands are copied, never cut at the width of the terminal
     console.print(
-        "\n[yellow]Next[/yellow], as the user that owns the SDK:\n"
+        "\n[yellow]Next[/yellow], as this same user:\n"
         f"    cd {YUNETAS_BASE}\n"
         "    ./install-dependencies.sh    # without sudo: it calls sudo for dnf or apt\n"
         "    source yunetas-env.sh && ./set_compiler.sh\n"
@@ -2146,11 +2149,48 @@ def read_cmdline(path):
         return [os.fsdecode(a) for a in f.read().split(b"\0") if a]
 
 
-def agent_processes(name):
+def sudo_ready():
+    """
+    True when `sudo -n` works. On a terminal, sudo asks for the password
+    first: it keeps the answer for the calls that follow.
+    """
+    try:
+        res = subprocess.run(["sudo", "-n", "true"], capture_output=True,
+                             stdin=subprocess.DEVNULL, timeout=30)
+        if res.returncode == 0:
+            return True
+        if not sys.stdin.isatty():
+            return False
+        print("The agents have systemd units: sudo asks for your password.")
+        return subprocess.run(["sudo", "-v"]).returncode == 0
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"[red]Error: cannot run sudo: {escape(str(e))}[/red]")
+        return False
+
+
+def as_owner_cmd(uid, *args):
+    """The command that runs `args` as the user `uid` (sudo -n)."""
+    return ["sudo", "-n", "-u", f"#{uid}"] + list(args)
+
+
+def read_exe_as_owner(pid, uid):
+    """The exe of another user's process, read as that user, or None."""
+    try:
+        res = subprocess.run(as_owner_cmd(uid, "readlink", f"/proc/{pid}/exe"),
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return res.stdout.rstrip("\n") if res.returncode == 0 and res.stdout.strip() else None
+
+
+def agent_processes(name, as_owner=False):
     """
     The processes named `name` (matched by name, like `pgrep -x`), as dicts:
     pid, ppid, uid, exe (None when unreadable: another user's process),
     stale (exe ends in " (deleted)") and cmdline (argv list, or None).
+    With `as_owner`, the exe of another user's process is read with sudo.
+    A process that ended and waits for its parent (a zombie) is not one: in a
+    container whose first process collects nobody it stays for ever.
     """
     out = []
     try:
@@ -2167,15 +2207,18 @@ def agent_processes(name):
                 if f.read().strip() != name:
                     continue
             with open(os.path.join(base, "stat")) as f:
-                # The comm field may hold spaces; ppid is the 2nd field after it.
-                ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+                # The comm field may hold spaces; state and ppid come after it.
+                state, ppid = f.read().rsplit(")", 1)[1].split()[:2]
+                ppid = int(ppid)
             uid = os.stat(base).st_uid
         except (OSError, ValueError, IndexError):
             continue    # gone meanwhile
+        if state in ("Z", "X"):
+            continue    # ended: its parent did not collect it yet
         try:
             exe = os.readlink(os.path.join(base, "exe"))
         except OSError:
-            exe = None
+            exe = read_exe_as_owner(entry, uid) if as_owner else None
         try:
             cmdline = read_cmdline(os.path.join(base, "cmdline"))
         except OSError:
@@ -2268,9 +2311,9 @@ def agent_config_file(name, cmdline):
     return os.path.join(AGENT_DIR, f"{name}.json")
 
 
-def agent_state(name, role):
+def agent_state(name, role, as_owner=False):
     """What restart-agents needs to know about one agent."""
-    procs = agent_processes(name)
+    procs = agent_processes(name, as_owner)
     watcher = agent_watcher(procs)
     state = {
         "name": name,
@@ -2316,8 +2359,9 @@ def report_stale_agents():
     if unreadable:
         final_messages.append(
             f"[yellow]Cannot tell whether {' and '.join(unreadable)} run the binary on disk: "
-            f"they belong to another user. Ask as their owner: "
-            f"{os.path.join(YUNETAS_BASE, 'tools', 'agent', 'audit-agents.sh')}[/yellow]"
+            f"they run as another user. 'yunetas restart-agents -n' says it (with sudo). If this "
+            f"build is the one the node must run, restart them with 'yunetas restart-agents'."
+            f"[/yellow]"
         )
 
 
@@ -2363,13 +2407,25 @@ def backup_running_agent(state):
         return True
     dest = os.path.join(AGENT_BACKUP_DIR, name)
     staged = dest + ".new"
+    exe = f"/proc/{state['watcher']['pid']}/exe"
     try:
-        os.makedirs(AGENT_BACKUP_DIR, exist_ok=True)
-        shutil.copyfile(f"/proc/{state['watcher']['pid']}/exe", staged)
+        if not os.path.isdir(AGENT_BACKUP_DIR):
+            os.makedirs(AGENT_BACKUP_DIR)
+            # The agents write here too, and they can run as another user
+            os.chmod(AGENT_BACKUP_DIR, 0o2775)
+        if os.access(exe, os.R_OK):
+            shutil.copyfile(exe, staged)
+        else:
+            with open(staged, "wb") as f:
+                res = subprocess.run(as_owner_cmd(state["uid"], "cat", exe), stdout=f,
+                                     stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, timeout=60)
+            if res.returncode != 0:
+                raise OSError(res.stderr.decode(errors="replace").strip()
+                              or f"sudo exited {res.returncode}")
         os.chmod(staged, 0o755)
         os.replace(staged, dest)
-    except OSError as e:
-        print(f"[red]Error: cannot keep the running {name} as {dest}: {e}[/red]")
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"[red]Error: cannot keep the running {name} as {dest}: {escape(str(e))}[/red]")
         try:
             os.unlink(staged)
         except OSError:
@@ -2397,7 +2453,7 @@ def wait_agent_up(name, old_pids):
     """
     deadline = time.monotonic() + AGENT_RESTART_TIMEOUT
     while time.monotonic() < deadline:
-        procs = agent_processes(name)
+        procs = agent_processes(name, as_owner=True)
         pids = {p["pid"] for p in procs}
         if procs and not (pids & set(old_pids)) and \
                 all(p["exe"] and not p["stale"] for p in procs):
@@ -2618,9 +2674,22 @@ def restart_agents(
     build replaced the binary that runs, that binary is kept first as
     /yuneta/agent/backups/<agent>, one copy that the next restart replaces;
     a development machine ("Agent22.development_machine" in agent22's json)
-    keeps none. Run it as the user that owns the agents.
+    keeps none.
+
+    Run it as the user of the agents, or as your own user when they run in
+    their systemd units: it needs sudo, which asks for your password on a
+    terminal. An agent run by hand is restarted by its own user alone.
     """
+    me = os.geteuid()
+
+    def of_another_user(s):
+        return s["running"] and (not s["readable"] or s["uid"] != me)
+
     states = [agent_state(name, role) for name, role in AGENTS]
+    if me != 0 and any(s["in_unit"] if s["running"] else unit_exists(s["name"]) for s in states):
+        # Their units are restarted and started with `sudo -n`
+        if sudo_ready() and any(of_another_user(s) and s["in_unit"] for s in states):
+            states = [agent_state(name, role, as_owner=True) for name, role in AGENTS]
     main_state, spare_state = states
     main_name = main_state["name"]
     spare_name = spare_state["name"]
@@ -2642,14 +2711,21 @@ def restart_agents(
         print(f"  [cyan]{s['name']:<16}[/cyan] {s['role']:<6} {what}  [dim]{where}[/dim]")
 
     # Root is no exception: an agent run by hand is started again by this
-    # process, and would come back as root.
-    me = os.geteuid()
+    # process, and would come back as root. The unit starts its agent as the
+    # user of the unit, whoever asks.
     for s in states:
-        if s["running"] and (not s["readable"] or s["uid"] != me):
+        if of_another_user(s):
             try:
                 owner = pwd.getpwuid(s["uid"]).pw_name
             except (KeyError, TypeError):
                 owner = str(s["uid"])
+            if s["in_unit"] and me != 0:
+                if s["readable"]:
+                    continue
+                print(f"[red]Error: {s['name']} runs as '{owner}', and sudo does not let this user "
+                      f"read or restart it. Run this command as '{owner}', or with a user that "
+                      f"can use sudo.[/red]")
+                raise typer.Exit(code=1)
             print(f"[red]Error: {s['name']} belongs to '{owner}'. Run this command as '{owner}'.[/red]")
             raise typer.Exit(code=1)
 
