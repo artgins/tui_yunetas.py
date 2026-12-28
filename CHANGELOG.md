@@ -1,6 +1,6 @@
 # **Changelog**
 
-## Unreleased
+## 1.8.1 -- 28-Dec-2026
 - **`yunetas upgrade-yunos --check-after` says why a yuno does not run.** Under
   a yuno that is `not running` or `restarted`, it prints how it ended and its
   last ERROR. For example: *exited with code 0. Its last error: TLS server
