@@ -212,6 +212,45 @@ class CheckAfterTest(unittest.TestCase):
         self.assertIn("restarted", result.output)
         self.assertIn("NOT all ok", result.output)
 
+    def ended(self, **fields):
+        """What is said of a yuno that is not ok, in one line"""
+        row = {"id": "1", "yuno_role": "gate", "yuno_name": "one", "realm_id": "r",
+               "running_release": "1.2.0-1", "expected_release": "1.2.0-1", "restarts": 0, **fields}
+        result = self.run_with(self.answer([row]))
+        self.assertEqual(result.exit_code, 1, result.output)
+        return " ".join(result.output.split())
+
+    def test_says_how_the_yuno_ended(self):
+        said = self.ended(verdict="not running", end="exited", end_exit_code=0, end_signal=0,
+                          end_relaunch=False, end_last_error="No [red] certificate: exiting")
+        self.assertIn("restarts 0 exited with code 0. Its last error: No [red] certificate: exiting", said)
+
+        said = self.ended(verdict="not running", end="exited", end_exit_code=-1, end_signal=0,
+                          end_relaunch=True, end_last_error="")
+        self.assertIn("exited with code -1, its watcher launches it again check-yunos:", said)
+
+        said = self.ended(verdict="restarted", end="killed", end_exit_code=0, end_signal=11,
+                          end_relaunch=True, end_last_error="The last one")
+        self.assertIn("killed by signal 11 (SIGSEGV). Its last error: The last one", said)
+
+        said = self.ended(verdict="restarted", end="killed", end_exit_code=0, end_signal=999,
+                          end_relaunch=True, end_last_error="")
+        self.assertIn("killed by signal 999 check-yunos:", said)
+
+        said = self.ended(verdict="not running", end="not launched", end_exit_code=3, end_signal=0,
+                          end_relaunch=False, end_last_error="It ended before its start")
+        self.assertIn("not launched. Its last error: It ended before its start", said)
+
+    def test_no_end_is_not_said(self):
+        plain = self.ended(verdict="not running")                       # an agent before 7.44.0
+        self.assertIn("restarts 0 check-yunos:", plain)
+        said = self.ended(verdict="not running", end="", end_exit_code=0, end_signal=0,
+                          end_relaunch=False, end_last_error="")        # not known
+        self.assertIn("restarts 0 check-yunos:", said)
+        said = self.ended(verdict="wrong release", end="killed", end_exit_code=0, end_signal=11,
+                          end_relaunch=True, end_last_error="An old one")
+        self.assertNotIn("killed", said)
+
     def test_old_agent_says_not_available(self):
         result = self.run_with("ERROR -1: C_AGENT^agent: command not available: 'check-yunos'.")
         self.assertEqual(result.exit_code, 0, result.output)

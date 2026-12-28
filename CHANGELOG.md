@@ -1,5 +1,12 @@
 # **Changelog**
 
+## Unreleased
+- **`yunetas upgrade-yunos --check-after` says why a yuno does not run.** Under
+  a yuno that is `not running` or `restarted`, it prints how it ended and its
+  last ERROR. For example: *exited with code 0. Its last error: TLS server
+  without its TLS context: exiting*. The agent and the yuno must have SDK
+  7.44.0. With an older one nothing changes.
+
 ## 1.8.0 -- 27-Dec-2026
 - **`yunetas sync` pushes the binaries on a node with no registered project.**
   It exited with 1 before it pushed them. It now says first that it pushes no

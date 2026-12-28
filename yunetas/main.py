@@ -19,6 +19,7 @@ import os
 import pwd
 import re
 import shlex
+import signal
 import socket
 import sys
 import subprocess
@@ -1417,8 +1418,10 @@ def upgrade_yunos(
          7.38.0+ says it), wait N seconds, then check-yunos with since=
          the start of this run. Each yuno that is not ok is printed with its
          verdict (not running, wrong release, not playing, restarted), and
-         the exit code is 1. It is 1 too when the check could not be made
-         (no answer, an error of the agent). An agent older than SDK 7.34.40
+         the exit code is 1. With SDK 7.44.0+, how a yuno that is not
+         running or restarted ended, and its last error, are printed too.
+         The exit code is 1 too when the check could not be made (no
+         answer, an error of the agent). An agent older than SDK 7.34.40
          has no check-yunos: the check is said to be not available, and the
          exit code is 0.
     """
@@ -1589,14 +1592,41 @@ def say_check_not_made(since):
           f"again with 'check-yunos since={since}'.[/red]")
 
 
+def how_the_yuno_ended(row):
+    """
+    Why a yuno of check-yunos does not run, or was launched again: how its
+    last process ended and its last ERROR (SDK 7.44.0+). "" when the agent
+    does not say it, and for the other verdicts: there the end is not the
+    problem.
+    """
+    end = row.get("end")
+    if not end or row.get("verdict") not in ("not running", "restarted"):
+        return ""
+    if end == "exited":
+        text = f"exited with code {row.get('end_exit_code')}"
+    elif end == "killed":
+        number = row.get("end_signal")
+        try:
+            text = f"killed by signal {number} ({signal.Signals(number).name})"
+        except ValueError:
+            text = f"killed by signal {number}"
+    else:
+        text = str(end)     # stopped, not launched
+    if row.get("verdict") == "not running" and row.get("end_relaunch"):
+        text += ", its watcher launches it again"
+    if row.get("end_last_error"):
+        text += f". Its last error: {row['end_last_error']}"
+    return text
+
+
 def check_yunos_after_upgrade(ycommand, url, since):
     """
     Step 6 of upgrade-yunos: ask the agent whether the deploy went well
     (check-yunos, SDK 7.34.40+), counting the opens of each yuno after
     `since`. True when every yuno is ok. False when one is not (each such
-    yuno printed), and when the check could not be made (said): a deploy that
-    nobody checked is not a good one. None when the agent has no check-yunos
-    (said).
+    yuno printed, with how it ended), and when the check could not be made
+    (said): a deploy that nobody checked is not a good one. None when the
+    agent has no check-yunos (said).
     """
     out = ask_check_yunos(ycommand, url, since)
     if out is None:
@@ -1621,6 +1651,9 @@ def check_yunos_after_upgrade(ycommand, url, since):
                   f"({row.get('realm_id')}): {row.get('verdict')}, release "
                   f"{row.get('running_release') or '-'} (expected {row.get('expected_release')}), "
                   f"restarts {row.get('restarts')}[/red]")
+            ended = how_the_yuno_ended(row)
+            if ended:
+                print(f"[red]      {escape(ended)}[/red]")
     counts = data.get("counts") or {}
     summary = ", ".join(f"{k} {v}" for k, v in counts.items() if v)
     if data.get("all_ok"):
