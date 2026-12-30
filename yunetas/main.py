@@ -2168,6 +2168,22 @@ def sudo_ready():
         return False
 
 
+def run_with_sudo(cmd):
+    """
+    Run `cmd`, a `sudo -n` of systemctl. The password is asked only when it is
+    sudo that refuses: a site can limit the sudo of yuneta to these commands,
+    and then `sudo -n true` fails and yuneta has no password to give.
+    """
+    def run():
+        return subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                              timeout=AGENT_RESTART_TIMEOUT * 2)
+
+    res = run()
+    if res.returncode != 0 and res.stderr.startswith("sudo:") and sudo_ready():
+        res = run()
+    return res
+
+
 def as_owner_cmd(uid, *args):
     """The command that runs `args` as the user `uid` (sudo -n)."""
     return ["sudo", "-n", "-u", f"#{uid}"] + list(args)
@@ -2426,6 +2442,8 @@ def backup_running_agent(state):
         os.replace(staged, dest)
     except (OSError, subprocess.SubprocessError) as e:
         print(f"[red]Error: cannot keep the running {name} as {dest}: {escape(str(e))}[/red]")
+        if os.path.isdir(AGENT_BACKUP_DIR) and not os.access(AGENT_BACKUP_DIR, os.W_OK):
+            print(f"[yellow]   Let its group write there: sudo chmod g+ws {AGENT_BACKUP_DIR}[/yellow]")
         try:
             os.unlink(staged)
         except OSError:
@@ -2517,8 +2535,7 @@ def restart_agent(state, dry_run):
             return True
         why = None
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                                 timeout=AGENT_RESTART_TIMEOUT * 2)
+            res = run_with_sudo(cmd)
             if res.returncode != 0:
                 why = (res.stderr or res.stdout).strip() or f"exit code {res.returncode}"
         except (OSError, subprocess.SubprocessError) as e:
@@ -2582,8 +2599,7 @@ def start_agent(state, dry_run):
         if dry_run:
             return True
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                                 timeout=AGENT_RESTART_TIMEOUT * 2)
+            res = run_with_sudo(cmd)
         except (OSError, subprocess.SubprocessError) as e:
             print(f"[red]Error: {e}[/red]")
             print(f"[yellow]Start it by hand: sudo systemctl start {name}[/yellow]")
@@ -2686,10 +2702,8 @@ def restart_agents(
         return s["running"] and (not s["readable"] or s["uid"] != me)
 
     states = [agent_state(name, role) for name, role in AGENTS]
-    if me != 0 and any(s["in_unit"] if s["running"] else unit_exists(s["name"]) for s in states):
-        # Their units are restarted and started with `sudo -n`
-        if sudo_ready() and any(of_another_user(s) and s["in_unit"] for s in states):
-            states = [agent_state(name, role, as_owner=True) for name, role in AGENTS]
+    if me != 0 and any(of_another_user(s) and s["in_unit"] for s in states) and sudo_ready():
+        states = [agent_state(name, role, as_owner=True) for name, role in AGENTS]
     main_state, spare_state = states
     main_name = main_state["name"]
     spare_name = spare_state["name"]

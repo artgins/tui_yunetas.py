@@ -1,5 +1,14 @@
 # **Changelog**
 
+## Unreleased
+- **`yunetas restart-agents` does not ask for a password that nobody has.** On a
+  node whose administrator limited the `sudo` of `yuneta` to the units of the agents,
+  the command asked for the password of `yuneta`, which has none. Now it runs
+  `sudo -n systemctl restart yuneta_agent` first, and asks only when `sudo`
+  refuses it.
+- When `yunetas restart-agents` cannot write the copy of the old agent, it says how
+  to correct it: `sudo chmod g+ws /yuneta/agent/backups`.
+
 ## 1.8.2 -- 28-Dec-2026
 - **`yunetas clone-sdk` works with your own user.** The package gives
   `/yuneta/development/yunetas` to the user `yuneta`, and git refused it to a

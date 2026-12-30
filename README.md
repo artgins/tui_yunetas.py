@@ -144,7 +144,9 @@ of the submodules fails, the tree stays checked out: run
 The package gives that directory to the user `yuneta`, and git refuses a
 directory of another user (*"detected dubious ownership"*). When you run the
 command with your own user, it first adds the directory to `safe.directory` of
-your git configuration (`git config --global`), and says so (1.8.2+).
+your git configuration (`git config --global`), and says so (1.8.2+). git then obeys
+the `.git/config` of that directory when you use it, and `yuneta` can write that file.
+If other people can log in as `yuneta`, run the command as `yuneta`.
 
 After the checkout, the command lists the files of the package that the tag
 does not have or that differ from it (`git status --short`). When the tag is
@@ -352,7 +354,18 @@ agent that does not run is started with `sudo -n systemctl start`, or with
 
 Run the command as the user of the agents, or as your own user when both agents
 run in their systemd units (1.8.2+). It then uses `sudo`, which asks for your
-password on a terminal, and the agents run as their own user again. An agent
+password on a terminal, and the agents run as their own user again. When `sudo`
+lets the user of the agents restart the units, nothing asks for a password (1.8.3+).
+Example of `/etc/sudoers.d/yuneta-agents`:
+
+```text
+yuneta ALL=(root) NOPASSWD: /usr/bin/systemctl restart yuneta_agent, \
+    /usr/bin/systemctl restart yuneta_agent22, \
+    /usr/bin/systemctl start yuneta_agent, \
+    /usr/bin/systemctl start yuneta_agent22
+```
+
+An agent
 that runs outside its unit is restarted only by its own user. A start with
 `--start` is refused to root. In both cases the agent runs as the user that
 starts it.

@@ -319,17 +319,78 @@ def test_root_does_not_restart_the_agents_of_yuneta(fake, monkeypatch):
     assert fake.log == []
 
 
-def test_sudo_is_asked_when_a_unit_is_restarted_or_started(fake, monkeypatch):
-    # `sudo -n` fails when sudo wants a password that nobody gave yet.
+def sudo_that(monkeypatch, refuses, ready=True):
+    """`refuses`: what each run of the command writes in stderr, "" when it goes well."""
+    seen = {"runs": 0, "asked": 0}
+
+    def fake_run(cmd, **kw):
+        err = refuses[seen["runs"]]
+        seen["runs"] += 1
+        return types.SimpleNamespace(returncode=1 if err else 0, stdout="", stderr=err)
+
+    def sudo_ready():
+        seen["asked"] += 1
+        return ready
+
+    monkeypatch.setattr(m.subprocess, "run", fake_run)
+    monkeypatch.setattr(m, "sudo_ready", sudo_ready)
+    monkeypatch.setattr(m, "wait_agent_up", lambda name, old_pids: True)
+    return seen
+
+
+BOTH_WAYS = [
+    lambda: m.restart_agent(state("yuneta_agent", "main", in_unit=True), False),
+    lambda: m.start_agent({"name": "yuneta_agent22", "has_unit": True}, False),
+]
+
+
+@pytest.mark.parametrize("act", BOTH_WAYS)
+def test_no_password_when_sudo_allows_the_unit(monkeypatch, act):
+    # A site that limits the sudo of yuneta to its units: yuneta has no password.
+    seen = sudo_that(monkeypatch, [""])
+    assert act()
+    assert seen == {"runs": 1, "asked": 0}
+
+
+@pytest.mark.parametrize("act", BOTH_WAYS)
+def test_the_password_is_asked_when_sudo_refuses(monkeypatch, act):
+    seen = sudo_that(monkeypatch, ["sudo: a password is required\n", ""])
+    assert act()
+    assert seen == {"runs": 2, "asked": 1}
+
+
+@pytest.mark.parametrize("act", BOTH_WAYS)
+def test_no_password_no_second_run(monkeypatch, capsys, act):
+    seen = sudo_that(monkeypatch, ["sudo: a password is required\n"], ready=False)
+    assert not act()
+    assert seen == {"runs": 1, "asked": 1}
+    assert "a password is required" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("act", BOTH_WAYS)
+def test_a_unit_that_fails_asks_for_no_password(monkeypatch, act):
+    seen = sudo_that(monkeypatch, ["Job for yuneta_agent.service failed\n"])
+    assert not act()
+    assert seen == {"runs": 1, "asked": 0}
+
+
+def test_own_agents_in_their_units_are_not_asked_about_before(fake):
     both(fake, main={"in_unit": True}, spare={"in_unit": True})
     r = run()
     assert r.exit_code == 0, r.output
-    assert fake.sudo["asked"] == 1
-    both(fake, main={"running": False}, spare={"running": False})
-    monkeypatch.setattr(m, "unit_exists", lambda name: True)
-    r = run()
-    assert r.exit_code == 0, r.output
-    assert fake.sudo["asked"] == 2
+    assert fake.sudo["asked"] == 0
+
+
+def test_a_copy_that_the_group_cannot_write_says_how(tmp_path, monkeypatch, capsys):
+    backups = tmp_path / "backups"
+    backups.mkdir(mode=0o555)
+    monkeypatch.setattr(m, "AGENT_BACKUP_DIR", str(backups))
+    monkeypatch.setattr(m, "is_development_machine", lambda: False)
+    if os.geteuid() == 0:
+        pytest.skip("root writes anywhere")
+    assert not m.backup_running_agent({"name": "yuneta_agent", "uid": os.getuid(),
+                                       "watcher": {"pid": os.getpid()}})
+    assert "sudo chmod g+ws" in " ".join(capsys.readouterr().out.split())
 
 
 def test_agents_run_by_hand_need_no_sudo(fake):
