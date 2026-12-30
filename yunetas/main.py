@@ -3286,6 +3286,12 @@ def build_sdk_from_scratch(jobs):
     process_build_command(DIRECTORIES, ["make", f"-j{jobs}", "install"], configure_missing=True)
 
 
+# The exit codes of `yunetas package` that say which half failed; the job of
+# build-package of agent22 reads them. 1 is any other failure.
+PACKAGE_EXIT_COMPILE = 3
+PACKAGE_EXIT_BUILDER = 4
+
+
 def run_package_builder(t):
     """Run the builder of packages/ for this target; True when it ends well."""
     pkg_dir = os.path.join(YUNETAS_BASE, "packages", t["format"])
@@ -3384,7 +3390,9 @@ def package(
     this node, /yuneta/agent/packages (none on a development machine): the
     store keeps it and the package of the version installed. When dist/
     already has a package of this version-release, nothing is made: two
-    packages of one version-release have different bytes.
+    packages of one version-release have different bytes. It exits with 3 when
+    the SDK does not build, with 4 when the builder of the package fails, and
+    with 1 in any other failure.
     """
     if not sdk_has_sources() or \
             not os.path.isdir(os.path.join(YUNETAS_BASE, "kernel")) or \
@@ -3455,12 +3463,16 @@ def package(
             print("[yellow]Aborted: nothing was built.[/yellow]")
             raise typer.Exit(code=1)
 
-    build_sdk_from_scratch(jobs)
+    try:
+        build_sdk_from_scratch(jobs)
+    except typer.Exit as e:
+        print("[red]Error: the SDK did not build (its error is above): no package was made.[/red]")
+        raise typer.Exit(code=PACKAGE_EXIT_COMPILE) from e
 
     if not run_package_builder(t):
         print(f"[red]Error: the builder failed (its error is above). Its staging tree "
               f"stays under {os.path.join(pkg_dir, 'build')} for a look.[/red]")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=PACKAGE_EXIT_BUILDER)
 
     # dist/ had no package of this version-release before the build.
     built = files_matching(dist, plain_patterns)

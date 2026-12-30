@@ -6,6 +6,10 @@
   the command asked for the password of `yuneta`, which has none. Now it runs
   `sudo -n systemctl restart yuneta_agent` first, and asks only when `sudo`
   says that it needs the password.
+- **`yunetas package` says with its exit code which half failed**: 3 when the SDK
+  does not build, 4 when the script that makes the package fails, and 1 in any
+  other failure, as before. `build-package-status` of `agent22` gives it to the
+  deploy center (`failed_part`).
 - When `yunetas restart-agents` cannot write the copy of the old agent, it says how
   to correct it: `sudo chmod g+ws /yuneta/agent/backups`.
 

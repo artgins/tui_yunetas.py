@@ -356,9 +356,20 @@ def test_refused_over_a_package_with_the_builders_name(tree):
 def test_failed_builder_leaves_no_package(tree):
     tree["fail"].write_text("")
     r = run("-y")
-    assert r.exit_code == 1
+    assert r.exit_code == 4
     assert "the builder failed" in out(r)
     assert not (tree["dist"] / NODE).exists()
+
+
+def test_an_sdk_that_does_not_build_has_an_exit_code_of_its_own(tree, monkeypatch):
+    def fails(jobs):
+        raise m.typer.Exit(code=1)
+
+    monkeypatch.setattr(m, "build_sdk_from_scratch", fails)
+    r = run("-y")
+    assert r.exit_code == 3
+    assert "the SDK did not build" in out(r)
+    assert calls(tree) == []
 
 
 def test_old_packages_of_the_target_are_pruned(tree):
