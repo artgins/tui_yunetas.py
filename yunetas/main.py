@@ -2170,16 +2170,20 @@ def sudo_ready():
 
 def run_with_sudo(cmd):
     """
-    Run `cmd`, a `sudo -n` of systemctl. The password is asked only when it is
-    sudo that refuses: a site can limit the sudo of yuneta to these commands,
-    and then `sudo -n true` fails and yuneta has no password to give.
+    Run `cmd`, a `sudo -n` of systemctl. The password is asked only when sudo
+    says that it needs it: a site can limit the sudo of yuneta to these
+    commands, and then `sudo -n true` fails and yuneta has no password to give.
     """
+    env = dict(os.environ, LC_ALL="C")      # sudo translates its errors
+
     def run():
         return subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
-                              timeout=AGENT_RESTART_TIMEOUT * 2)
+                              env=env, timeout=AGENT_RESTART_TIMEOUT * 2)
 
     res = run()
-    if res.returncode != 0 and res.stderr.startswith("sudo:") and sudo_ready():
+    # The words of sudo and the ones of sudo-rs
+    if res.returncode != 0 and re.search(
+            r"^sudo: .*(password|authentication) is required", res.stderr, re.MULTILINE) and sudo_ready():
         res = run()
     return res
 

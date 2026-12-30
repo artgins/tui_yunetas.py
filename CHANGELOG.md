@@ -5,7 +5,7 @@
   node whose administrator limited the `sudo` of `yuneta` to the units of the agents,
   the command asked for the password of `yuneta`, which has none. Now it runs
   `sudo -n systemctl restart yuneta_agent` first, and asks only when `sudo`
-  refuses it.
+  says that it needs the password.
 - When `yunetas restart-agents` cannot write the copy of the old agent, it says how
   to correct it: `sudo chmod g+ws /yuneta/agent/backups`.
 

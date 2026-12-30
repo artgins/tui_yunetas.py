@@ -353,8 +353,13 @@ def test_no_password_when_sudo_allows_the_unit(monkeypatch, act):
 
 
 @pytest.mark.parametrize("act", BOTH_WAYS)
-def test_the_password_is_asked_when_sudo_refuses(monkeypatch, act):
-    seen = sudo_that(monkeypatch, ["sudo: a password is required\n", ""])
+@pytest.mark.parametrize("words", [
+    "sudo: a password is required\n",
+    "sudo: interactive authentication is required\n",      # sudo-rs
+    "sudo: unable to resolve host node-a: Name or service not known\nsudo: a password is required\n",
+])
+def test_the_password_is_asked_when_sudo_wants_it(monkeypatch, act, words):
+    seen = sudo_that(monkeypatch, [words, ""])
     assert act()
     assert seen == {"runs": 2, "asked": 1}
 
@@ -368,8 +373,14 @@ def test_no_password_no_second_run(monkeypatch, capsys, act):
 
 
 @pytest.mark.parametrize("act", BOTH_WAYS)
-def test_a_unit_that_fails_asks_for_no_password(monkeypatch, act):
-    seen = sudo_that(monkeypatch, ["Job for yuneta_agent.service failed\n"])
+@pytest.mark.parametrize("words", [
+    "Job for yuneta_agent.service failed\n",
+    "sudo: unable to resolve host node-a: Name or service not known\nJob for yuneta_agent.service failed\n",
+    "Sorry, user yuneta is not allowed to execute '/usr/bin/systemctl' as root on node-a.\n",
+    "sudo: I'm sorry yuneta. I'm afraid I can't do that\n",     # sudo-rs
+])
+def test_any_other_failure_asks_for_no_password(monkeypatch, act, words):
+    seen = sudo_that(monkeypatch, [words])
     assert not act()
     assert seen == {"runs": 1, "asked": 0}
 
