@@ -1,6 +1,6 @@
 # **Changelog**
 
-## Unreleased
+## 1.8.3 -- 31-Dec-2026
 - **`yunetas restart-agents` does not ask for a password that nobody has.** On a
   node whose administrator limited the `sudo` of `yuneta` to the units of the agents,
   the command asked for the password of `yuneta`, which has none. Now it runs
