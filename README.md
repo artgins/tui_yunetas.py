@@ -721,11 +721,13 @@ the upload.
 
 ## Tests
 
-The tests use `pytest` and need the packages of the CLI (typer, rich):
+The tests use `pytest` and need the packages of the CLI (typer, rich, kconfiglib).
+`test_node_tunnel_real_ssh.py` starts an `sshd` of its own, and is skipped on a
+machine that has none:
 
 ```shell
   python3 -m venv /tmp/venv-yunetas
-  /tmp/venv-yunetas/bin/pip install typer rich pytest
+  /tmp/venv-yunetas/bin/pip install typer rich kconfiglib pytest
   /tmp/venv-yunetas/bin/python -m pytest tests
 ```
 
